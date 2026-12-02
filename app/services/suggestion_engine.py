@@ -35,6 +35,7 @@ from app.services.price_service import (
 from app.services.scoring_service import (
     DEFAULT_CONFIG,
     DEFAULT_SELL_CONFIG,
+    current_git_sha,
     score_candidates,
     score_sell_candidates,
 )
@@ -498,6 +499,11 @@ def _run_buy_pipeline(
         config=cfg,
         top_k=cfg["top_k"],
         direction="buy",
+        # Phase 14.1 (#90): champion run tagging.
+        variant="champion",
+        scoring_version=str(cfg.get("version", "")),
+        git_sha=current_git_sha(),
+        is_shadow=False,
     )
 
     try:
@@ -618,6 +624,8 @@ def _run_buy_pipeline(
                         run.run_date,
                         run.top_candidates,
                         direction="buy",
+                        variant=run.variant,
+                        scoring_version=run.scoring_version,
                     )
                 except Exception as exc:
                     log.error("create_outcomes_for_run failed: %s", exc)
@@ -689,6 +697,11 @@ def _run_sell_pipeline(
         config=cfg,
         top_k=cfg["top_k"],
         direction="sell",
+        # Phase 14.1 (#90): champion run tagging.
+        variant="champion",
+        scoring_version=str(cfg.get("version", "")),
+        git_sha=current_git_sha(),
+        is_shadow=False,
     )
 
     try:
@@ -843,6 +856,8 @@ def _run_sell_pipeline(
                         run.run_date,
                         run.top_candidates,
                         direction="sell",
+                        variant=run.variant,
+                        scoring_version=run.scoring_version,
                     )
                 except Exception as exc:
                     log.error("create_outcomes_for_run (sell) failed: %s", exc)

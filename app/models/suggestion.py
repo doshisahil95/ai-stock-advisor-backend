@@ -144,6 +144,16 @@ class SuggestionRun(BaseDoc):
         ),
     )
 
+    # Phase 14.1 (#90): champion/challenger run tagging. `variant` is a slug
+    # from the scoring_variants registry (default "champion" = the live config,
+    # so every pre-#90 persisted run coerces cleanly). `scoring_version` is the
+    # frozen config's version string; `git_sha` is the deployed code revision;
+    # `is_shadow` marks a measurement-only run (no digest/notify).
+    variant: str = Field(default="champion")
+    scoring_version: str = Field(default="")
+    git_sha: str = Field(default="")
+    is_shadow: bool = False
+
     # Status
     status: SuggestionRunStatus = "running"
     started_at: datetime = Field(default_factory=utcnow)
@@ -203,6 +213,12 @@ class SuggestionOutcome(BaseDoc):
             "pre-F2 persisted outcomes coerce cleanly."
         ),
     )
+
+    # Phase 14.1 (#90): variant tagging so forward scoring is attributable to
+    # the scoring config that produced the parent run. Defaults keep pre-#90
+    # persisted outcomes coercing cleanly.
+    variant: str = Field(default="champion")
+    scoring_version: str = Field(default="")
 
     # User action
     tracking_status: SuggestionTrackingStatus = "open"

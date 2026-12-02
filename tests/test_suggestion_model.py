@@ -10,7 +10,11 @@ from decimal import Decimal
 
 from bson import ObjectId
 
-from app.models.suggestion import CandidateScore, SuggestionOutcome
+from app.models.suggestion import (
+    CandidateScore,
+    SuggestionOutcome,
+    SuggestionRun,
+)
 
 
 def _outcome_doc(tracking_status: str) -> dict:
@@ -38,6 +42,26 @@ def test_suggestion_outcome_hydrates_all_feedback_statuses():
     for status in ("open", "acted", "passed", "rejected", "expired"):
         out = SuggestionOutcome(**_outcome_doc(status))
         assert out.tracking_status == status
+
+
+# ── Phase 14.1 (#90): variant tagging defaults keep legacy docs coercing ──
+
+
+def test_suggestion_run_defaults_variant_tags():
+    """#90: a pre-#90 persisted run (no variant/scoring_version/git_sha/
+    is_shadow) hydrates cleanly with champion defaults."""
+    run = SuggestionRun(run_date_ist="2026-11-30", direction="buy")
+    assert run.variant == "champion"
+    assert run.scoring_version == ""
+    assert run.git_sha == ""
+    assert run.is_shadow is False
+
+
+def test_suggestion_outcome_defaults_variant_tags():
+    """#90: a pre-#90 persisted outcome hydrates with champion defaults."""
+    out = SuggestionOutcome(**_outcome_doc("open"))
+    assert out.variant == "champion"
+    assert out.scoring_version == ""
 
 
 # ── TD7/#45: sell group scores are first-class CandidateScore fields ──

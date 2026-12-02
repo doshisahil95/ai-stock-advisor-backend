@@ -107,6 +107,8 @@ def create_outcomes_for_run(
     run_date: datetime,
     top_candidates: list,
     direction: str = "buy",
+    variant: str = "champion",
+    scoring_version: str = "",
 ) -> int:
     """Create SuggestionOutcome records for each top-K candidate at run time.
 
@@ -115,6 +117,10 @@ def create_outcomes_for_run(
     F2 (chunk 5): direction stamped on each outcome. Default 'buy' so
     pre-F2 callers continue to work. compute_system_performance uses
     direction to sign-flip excess_return for sell-side aggregates.
+
+    Phase 14.1 (#90): variant + scoring_version stamped so forward scoring is
+    attributable to the scoring config that produced the parent run. Defaults
+    keep pre-#90 callers working (champion).
     """
     coll = Collections.suggestion_outcomes()
     now = utcnow()
@@ -135,6 +141,8 @@ def create_outcomes_for_run(
             suggested_composite_score=c.composite_score,
             tracking_status="open",
             direction=direction,
+            variant=variant,
+            scoring_version=scoring_version,
             created_at=now,
             updated_at=now,
         )

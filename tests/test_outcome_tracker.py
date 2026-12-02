@@ -8,7 +8,14 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from app.services.outcome_tracker import compute_system_performance, spearman_ic
+from bson import ObjectId
+
+from app.models.suggestion import CandidateScore
+from app.services.outcome_tracker import (
+    compute_system_performance,
+    create_outcomes_for_run,
+    spearman_ic,
+)
 
 
 def _outcome(
@@ -93,6 +100,35 @@ def test_rank_ic_none_when_window_empty(fake_db):
     assert w["rank_ic_samples"] == 0
     # history block still reflects the single (unmatured) outcome.
     assert result["oldest_suggested_at"] == datetime(2026, 1, 1).isoformat()
+
+
+def test_create_outcomes_stamps_variant_and_scoring_version(fake_db):
+    """#90: create_outcomes_for_run stamps variant/scoring_version so forward
+    scoring is attributable to the parent run's scoring config."""
+    run_id = ObjectId()
+    cand = CandidateScore(
+        isin="INE000A01001",
+        symbol="TEST",
+        name="Test Co",
+        sector="Industrials",
+        composite_score=61.5,
+        rank=1,
+        confidence_score=88.0,
+        current_price=100,
+    )
+    n = create_outcomes_for_run(
+        run_id,
+        datetime(2026, 1, 1),
+        [cand],
+        direction="buy",
+        variant="champion",
+        scoring_version="1.0.0-unit2",
+    )
+    assert n == 1
+    doc = fake_db["suggestion_outcomes"].find_one({"suggestion_run_id": run_id})
+    assert doc is not None
+    assert doc["variant"] == "champion"
+    assert doc["scoring_version"] == "1.0.0-unit2"
 
 
 def test_sell_rank_ic_uses_sign_flipped_excess(fake_db):

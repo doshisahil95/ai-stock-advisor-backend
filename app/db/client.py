@@ -168,6 +168,17 @@ class Collections:
         return get_db()["suggestion_outcomes"]
 
     @staticmethod
+    def scoring_variants() -> Collection:
+        """Champion/challenger scoring-variant registry (Phase 14.1, #90).
+
+        One doc per named scoring config under test, `_id` == slug. The
+        shadow runner (#91) stamps suggestion_runs.variant with a slug from
+        here; the Engine Lab (#96) reads/writes these docs. #90 ships the
+        collection + accessor + indexes only (no CRUD, no seeding).
+        """
+        return get_db()["scoring_variants"]
+
+    @staticmethod
     def tavily_quota() -> Collection:
         """Daily Tavily quota tracking (one doc per UTC date)."""
         return get_db()["tavily_quota"]

@@ -216,6 +216,8 @@ def main() -> int:
                         buy_run.run_date,
                         buy_run.top_candidates,
                         direction="buy",
+                        variant=buy_run.variant,
+                        scoring_version=buy_run.scoring_version,
                     )
                 except Exception:
                     log.exception("create_outcomes_for_run (buy) failed")
@@ -227,6 +229,8 @@ def main() -> int:
                         sell_run.run_date,
                         sell_run.top_candidates,
                         direction="sell",
+                        variant=sell_run.variant,
+                        scoring_version=sell_run.scoring_version,
                     )
                 except Exception:
                     log.exception("create_outcomes_for_run (sell) failed")

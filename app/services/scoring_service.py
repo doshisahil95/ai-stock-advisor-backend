@@ -4,9 +4,13 @@ from __future__ import annotations
 
 import logging
 import math
+import os
 import statistics
+import subprocess
 from datetime import datetime, timezone
 from decimal import Decimal
+from functools import lru_cache
+from pathlib import Path
 from typing import Any
 
 from bson import Decimal128
@@ -45,6 +49,33 @@ DEFAULT_CONFIG = {
     "top_k": 10,
     "version": "1.0.0-unit2",
 }
+
+
+@lru_cache(maxsize=1)
+def current_git_sha() -> str:
+    """Best-effort short git SHA of the running code (Phase 14.1, #90).
+
+    Stamped onto every SuggestionRun so a run is attributable to a code
+    revision. Cached after the first call. Never raises: returns "" when not
+    in a git checkout (e.g. a tarball deploy) or when git is unavailable. A
+    GIT_SHA env var (if a deploy step sets one) wins over the subprocess probe.
+    """
+    env_sha = os.getenv("GIT_SHA")
+    if env_sha:
+        return env_sha.strip()
+    try:
+        out = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=str(Path(__file__).resolve().parents[2]),
+            capture_output=True,
+            text=True,
+            timeout=2,
+        )
+        if out.returncode == 0:
+            return out.stdout.strip()
+    except Exception:
+        pass
+    return ""
 
 
 def _dec(v: Any) -> Decimal | None:

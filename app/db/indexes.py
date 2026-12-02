@@ -326,6 +326,20 @@ def ensure_all_indexes() -> dict[str, list[str]]:
         ]
     )
 
+    # ─── scoring_variants (Phase 14.1, #90) ──────────────────────────
+    # Champion/challenger registry. _id is the slug (auto-unique). status +
+    # direction for the Engine Lab listing (#96); created_at_desc for recency.
+    results["scoring_variants"] = Collections.scoring_variants().create_indexes(
+        [
+            IndexModel([("status", ASCENDING)], name="status"),
+            IndexModel(
+                [("direction", ASCENDING), ("status", ASCENDING)],
+                name="direction_status",
+            ),
+            IndexModel([("created_at", DESCENDING)], name="created_at_desc"),
+        ]
+    )
+
     # ─── suggestion_outcomes ─────────────────────────────────────────
     results["suggestion_outcomes"] = Collections.suggestion_outcomes().create_indexes(
         [
