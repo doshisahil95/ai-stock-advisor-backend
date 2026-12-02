@@ -56,6 +56,52 @@ def _flt(v: Any) -> float | None:
     return float(d) if d is not None else None
 
 
+def _average_ranks(values: list[float]) -> list[float]:
+    """Ranks 1..n with ties resolved to the average rank (fractional).
+
+    Pure stdlib (no scipy). Used by spearman_ic for the Phase-14 (#86)
+    accuracy baseline.
+    """
+    order = sorted(range(len(values)), key=lambda i: values[i])
+    ranks = [0.0] * len(values)
+    i = 0
+    while i < len(order):
+        j = i
+        while j + 1 < len(order) and values[order[j + 1]] == values[order[i]]:
+            j += 1
+        avg = (i + j) / 2.0 + 1.0
+        for k in range(i, j + 1):
+            ranks[order[k]] = avg
+        i = j + 1
+    return ranks
+
+
+def spearman_ic(xs: list[float], ys: list[float]) -> float | None:
+    """Spearman rank correlation between two equal-length sequences.
+
+    Phase 14.0 (#86): the "rank IC" baseline — correlate a candidate's
+    predicted quality (composite score at suggestion time) with its realized
+    forward excess return. Positive => higher-scored picks did better.
+    Returns None when fewer than 2 paired points exist or either series is
+    constant (a constant series carries no rank information). Pure stdlib;
+    the shared stats helper #93's evaluate_variants and #87's attribution
+    service will reuse.
+    """
+    n = min(len(xs), len(ys))
+    if n < 2:
+        return None
+    rx = _average_ranks(xs[:n])
+    ry = _average_ranks(ys[:n])
+    mx = sum(rx) / n
+    my = sum(ry) / n
+    num = sum((a - mx) * (b - my) for a, b in zip(rx, ry))
+    dx = sum((a - mx) ** 2 for a in rx)
+    dy = sum((b - my) ** 2 for b in ry)
+    if dx <= 0 or dy <= 0:
+        return None
+    return num / (dx ** 0.5 * dy ** 0.5)
+
+
 def create_outcomes_for_run(
     run_id: ObjectId,
     run_date: datetime,
@@ -338,6 +384,7 @@ def compute_system_performance(direction: str | None = None) -> dict:
             _q({excess_field: {"$exists": True, "$ne": None}}),
             {
                 "suggested_at_price": 1,
+                "suggested_composite_score": 1,
                 price_field: 1,
                 nifty_field: 1,
                 excess_field: 1,
@@ -350,6 +397,9 @@ def compute_system_performance(direction: str | None = None) -> dict:
         stock_returns: list[float] = []
         nifty_returns: list[float] = []
         per_bucket: dict[str, list[float]] = {k: [] for k in bucket_keys}
+        # #86: paired (predicted composite score, realized excess) for rank IC.
+        ic_x: list[float] = []
+        ic_y: list[float] = []
 
         for o in cursor:
             ex = _flt(o.get(excess_field))
@@ -362,6 +412,10 @@ def compute_system_performance(direction: str | None = None) -> dict:
                 bucket = o.get("tracking_status", "open")
                 if bucket in per_bucket:
                     per_bucket[bucket].append(ex)
+                score = _flt(o.get("suggested_composite_score"))
+                if score is not None:
+                    ic_x.append(score)
+                    ic_y.append(ex)
             sp = _flt(o.get("suggested_at_price"))
             pp = _flt(o.get(price_field))
             if sp and pp and sp > 0:
@@ -371,6 +425,7 @@ def compute_system_performance(direction: str | None = None) -> dict:
                 nifty_returns.append(nr)
 
         n = len(excess_returns)
+        rank_ic = spearman_ic(ic_x, ic_y)
         result["windows"][f"{window_days}d"] = {
             "samples": n,
             "avg_excess_return_pct": round(sum(excess_returns) / n, 2) if n else None,
@@ -383,6 +438,9 @@ def compute_system_performance(direction: str | None = None) -> dict:
             "win_rate_pct": round(sum(1 for r in excess_returns if r > 0) / n * 100, 1)
             if n
             else None,
+            # #86: rank IC = Spearman(predicted composite score, realized excess).
+            "rank_ic": round(rank_ic, 4) if rank_ic is not None else None,
+            "rank_ic_samples": len(ic_x),
             "by_bucket": {
                 k: {
                     "samples": len(v),
@@ -394,4 +452,19 @@ def compute_system_performance(direction: str | None = None) -> dict:
                 for k, v in per_bucket.items()
             },
         }
+    # #86: history depth — empirically answers "how much history exists".
+    oldest = coll.find_one(
+        _q({}), projection={"suggested_at": 1}, sort=[("suggested_at", 1)]
+    )
+    newest = coll.find_one(
+        _q({}), projection={"suggested_at": 1}, sort=[("suggested_at", -1)]
+    )
+
+    def _iso(dt: Any) -> str | None:
+        if dt is None:
+            return None
+        return dt.isoformat() if isinstance(dt, datetime) else str(dt)
+
+    result["oldest_suggested_at"] = _iso(oldest.get("suggested_at")) if oldest else None
+    result["newest_suggested_at"] = _iso(newest.get("suggested_at")) if newest else None
     return result
