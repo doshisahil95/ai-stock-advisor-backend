@@ -177,6 +177,8 @@ def main() -> int:
         )
         from app.services.digest_delivery import send_combined_digest
         from app.services.outcome_tracker import create_outcomes_for_run
+        from app.services.scoring_service import DEFAULT_CONFIG, DEFAULT_SELL_CONFIG
+        from app.services.variant_service import load_champion_config
 
         log.info("=== Running BOTH directions (F2 combined cron path) ===")
 
@@ -189,9 +191,14 @@ def main() -> int:
         # after their champion (LLM-free, bounded memory); the combined digest is
         # emitted after both champion runs as before.
         # 1. Buy run -- notify=False, we'll combine deliveries below.
+        # Phase 14.1 (#96): resolve the LIVE champion config from the registry
+        # (fallback to the code default) and build the snapshot with it so the
+        # champion + its shadows share the same freshness-filtered universe.
+        buy_cfg = load_champion_config("buy") or DEFAULT_CONFIG
         with _direction_lock("buy"):
-            buy_snapshot = build_buy_snapshot()
+            buy_snapshot = build_buy_snapshot(buy_cfg)
             buy_run = run_suggestions(
+                config=buy_cfg,
                 run_type="scheduled",
                 notify=False,
                 direction="buy",
@@ -212,9 +219,11 @@ def main() -> int:
         del buy_snapshot
 
         # 2. Sell run -- notify=False, same reason.
+        sell_cfg = load_champion_config("sell") or DEFAULT_SELL_CONFIG
         with _direction_lock("sell"):
-            sell_snapshot = build_sell_snapshot()
+            sell_snapshot = build_sell_snapshot(sell_cfg)
             sell_run = run_suggestions(
+                config=sell_cfg,
                 run_type="scheduled",
                 notify=False,
                 direction="sell",

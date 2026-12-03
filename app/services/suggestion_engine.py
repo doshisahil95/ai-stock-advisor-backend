@@ -41,6 +41,7 @@ from app.services.scoring_service import (
     score_candidates,
     score_sell_candidates,
 )
+from app.services.variant_service import load_champion_config
 
 log = logging.getLogger(__name__)
 
@@ -465,7 +466,10 @@ def run_suggestions(
     """
     if direction == "sell":
         if config is None:
-            config = DEFAULT_SELL_CONFIG
+            # Phase 14.1 (#96): the live champion config comes from the
+            # scoring_variants registry when a champion is filed; otherwise the
+            # code default (unchanged until the first promotion).
+            config = load_champion_config("sell") or DEFAULT_SELL_CONFIG
         return _run_sell_pipeline(
             config=config,
             run_type=run_type,
@@ -480,7 +484,8 @@ def run_suggestions(
         )
     # Default and back-compat: buy
     if config is None:
-        config = DEFAULT_CONFIG
+        # Phase 14.1 (#96): live champion config from the registry, else default.
+        config = load_champion_config("buy") or DEFAULT_CONFIG
     return _run_buy_pipeline(
         config=config,
         run_type=run_type,
