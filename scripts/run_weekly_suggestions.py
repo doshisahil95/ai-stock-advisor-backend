@@ -169,7 +169,12 @@ def main() -> int:
     job_name = "weekly_suggestions"  # umbrella row, same as buy alone
 
     def _do_both():
-        from app.services.suggestion_engine import run_suggestions
+        from app.services.suggestion_engine import (
+            build_buy_snapshot,
+            build_sell_snapshot,
+            run_shadows_for_direction,
+            run_suggestions,
+        )
         from app.services.digest_delivery import send_combined_digest
         from app.services.outcome_tracker import create_outcomes_for_run
 
@@ -179,29 +184,55 @@ def main() -> int:
         # manual "Run now" for the same direction can't run concurrently. If a
         # manual run already holds a side's lock we skip that side (fresh data
         # is already being produced) rather than double-run it.
+        # Phase 14.1 (#91): build each side's snapshot ONCE and reuse it for the
+        # champion AND its challengers (same universe/day). Shadows run right
+        # after their champion (LLM-free, bounded memory); the combined digest is
+        # emitted after both champion runs as before.
         # 1. Buy run -- notify=False, we'll combine deliveries below.
         with _direction_lock("buy"):
+            buy_snapshot = build_buy_snapshot()
             buy_run = run_suggestions(
                 run_type="scheduled",
                 notify=False,
                 direction="buy",
                 skip_dossiers=skip_dossiers,
+                snapshot=buy_snapshot,
             )
         log.info(
             "  buy:  status=%s top=%d", buy_run.status, len(buy_run.top_candidates)
         )
+        try:
+            buy_shadows = run_shadows_for_direction(
+                "buy", buy_snapshot, run_type="scheduled"
+            )
+        except Exception:
+            log.exception("buy shadow-variant step failed")
+            buy_shadows = []
+        log.info("  buy shadows: %d", len(buy_shadows))
+        del buy_snapshot
 
         # 2. Sell run -- notify=False, same reason.
         with _direction_lock("sell"):
+            sell_snapshot = build_sell_snapshot()
             sell_run = run_suggestions(
                 run_type="scheduled",
                 notify=False,
                 direction="sell",
                 skip_dossiers=skip_dossiers,
+                snapshot=sell_snapshot,
             )
         log.info(
             "  sell: status=%s top=%d", sell_run.status, len(sell_run.top_candidates)
         )
+        try:
+            sell_shadows = run_shadows_for_direction(
+                "sell", sell_snapshot, run_type="scheduled"
+            )
+        except Exception:
+            log.exception("sell shadow-variant step failed")
+            sell_shadows = []
+        log.info("  sell shadows: %d", len(sell_shadows))
+        del sell_snapshot
 
         # 3. Outcomes for BOTH directions, only if notify is on (production).
         if notify:
@@ -247,6 +278,8 @@ def main() -> int:
             "buy_top": len(buy_run.top_candidates),
             "sell_status": sell_run.status,
             "sell_top": len(sell_run.top_candidates),
+            "shadow_buy": len(buy_shadows),
+            "shadow_sell": len(sell_shadows),
         }
 
         # Heartbeat status: fail only if BOTH sides failed.

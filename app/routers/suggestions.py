@@ -123,6 +123,8 @@ def get_latest_run(
     run = Collections.suggestion_runs().find_one(
         {
             "status": {"$in": ["success", "partial"]},
+            # Phase 14.1 (#91): never surface a shadow run as "latest".
+            "is_shadow": {"$ne": True},
             **direction_filter,
         },
         sort=[("run_date", -1)],
@@ -152,7 +154,11 @@ def list_suggestion_runs(
     else:
         direction_filter = {"direction": "sell"}
 
-    status_filter = {"status": {"$in": ["success", "partial"]}}
+    # Phase 14.1 (#91): shadow runs are measurement-only — never listed.
+    status_filter = {
+        "status": {"$in": ["success", "partial"]},
+        "is_shadow": {"$ne": True},
+    }
 
     # Combine filters with $and so $or in direction_filter survives the merge.
     if "$or" in direction_filter:

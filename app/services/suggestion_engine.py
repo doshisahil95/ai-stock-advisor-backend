@@ -435,11 +435,20 @@ def run_suggestions(
     skip_dossiers: bool = False,
     notify: bool = False,
     direction: SuggestionDirection = "buy",
+    variant: str = "champion",
+    shadow: bool = False,
+    snapshot: "BuySnapshot | SellSnapshot | None" = None,
 ) -> SuggestionRun:
     """Execute one full suggestions run end-to-end.
 
     F2 (chunk 5): direction selects buy-side (default, back-compat) or
     sell-side pipeline.
+
+    Phase 14.1 (#91): `variant` tags the run (a scoring_variants slug);
+    `shadow=True` marks a measurement-only run (no dossiers, no outcomes, no
+    digest, is_shadow=True); `snapshot` (optional) reuses an already-fetched
+    market snapshot so a challenger scores the SAME universe/day as the
+    champion instead of re-fetching.
 
     Args:
         config: scoring config override. Defaults to DEFAULT_CONFIG
@@ -449,6 +458,9 @@ def run_suggestions(
             outcome-tracking records. Default False so manual/testing
             runs do not spam delivery.
         direction: 'buy' (existing pipeline) or 'sell' (F2).
+        variant: run tag (scoring_variants slug); default "champion".
+        shadow: measurement-only run flag (skips dossiers/outcomes/digest).
+        snapshot: optional pre-built BuySnapshot/SellSnapshot to reuse.
     """
     if direction == "sell":
         if config is None:
@@ -461,6 +473,9 @@ def run_suggestions(
             top_k_override=top_k_override,
             skip_dossiers=skip_dossiers,
             notify=notify,
+            variant=variant,
+            shadow=shadow,
+            snapshot=snapshot,
         )
     # Default and back-compat: buy
     if config is None:
@@ -473,6 +488,9 @@ def run_suggestions(
         top_k_override=top_k_override,
         skip_dossiers=skip_dossiers,
         notify=notify,
+        variant=variant,
+        shadow=shadow,
+        snapshot=snapshot,
     )
 
 
@@ -517,11 +535,12 @@ class SellSnapshot:
 
 
 def build_buy_snapshot(
-    cfg: dict,
+    cfg: dict | None = None,
     limit: int | None = None,
     now: datetime | None = None,
 ) -> BuySnapshot:
     """Fetch + freshness-filter the buy-side candidate pool once."""
+    cfg = cfg or DEFAULT_CONFIG
     started_at = now or utcnow()
     universe = build_universe()
     universe_size = len(universe)
@@ -602,11 +621,12 @@ def score_buy_snapshot(snapshot: BuySnapshot, cfg: dict) -> list:
 
 
 def build_sell_snapshot(
-    cfg: dict,
+    cfg: dict | None = None,
     limit: int | None = None,
     now: datetime | None = None,
 ) -> SellSnapshot:
     """Fetch + freshness-filter the sell-side (held) candidate pool once."""
+    cfg = cfg or DEFAULT_SELL_CONFIG
     started_at = now or utcnow()
     holdings = get_active_holdings_full()
     universe_size = len(holdings)
@@ -701,6 +721,78 @@ def score_sell_snapshot(snapshot: SellSnapshot, cfg: dict) -> list:
     )
 
 
+# ─────────────────────────────────────────────────────────────────────
+# Phase 14.1 (#91): shadow-variant runner
+# ─────────────────────────────────────────────────────────────────────
+#
+# Each weekly run scores the champion AND up to SHADOW_VARIANTS_MAX registered
+# challengers over the SAME snapshot (same universe/day), forward-scored via
+# the existing suggestion_outcomes machinery. Shadows are LLM-free (no
+# dossiers), notify=False (no outcomes/digest), and persisted as is_shadow
+# runs. Sequential by design (1 GB t3.micro RAM).
+
+SHADOW_VARIANTS_MAX = 3
+
+
+def load_shadow_variants(
+    direction: SuggestionDirection,
+    max_n: int = SHADOW_VARIANTS_MAX,
+) -> list[dict]:
+    """Registered shadow variants for one direction, newest first, capped.
+
+    Reads scoring_variants where status=="shadow" AND direction matches.
+    Returns raw docs (need `_id` slug + `config`). An empty registry => []
+    (the shadow step is a no-op until a challenger is filed).
+    """
+    cursor = (
+        Collections.scoring_variants()
+        .find({"status": "shadow", "direction": direction})
+        .sort("created_at", -1)
+        .limit(max_n)
+    )
+    return list(cursor)
+
+
+def run_shadows_for_direction(
+    direction: SuggestionDirection,
+    snapshot: BuySnapshot | SellSnapshot,
+    run_type: str = "scheduled",
+    max_n: int = SHADOW_VARIANTS_MAX,
+) -> list[SuggestionRun]:
+    """Score each registered shadow variant over a shared snapshot; persist each.
+
+    LLM-free (skip_dossiers), notify=False (no outcomes/digest), is_shadow=True.
+    One variant failing never aborts the rest. Returns the persisted shadow runs.
+    """
+    variants = load_shadow_variants(direction, max_n=max_n)
+    if not variants:
+        log.info("No shadow variants registered for direction=%s", direction)
+        return []
+    runs: list[SuggestionRun] = []
+    for v in variants:
+        slug = v.get("_id")
+        cfg = v.get("config") or {}
+        if not cfg:
+            log.warning("Shadow variant %s has no config; skipping", slug)
+            continue
+        log.info("=== Running shadow variant %s (direction=%s) ===", slug, direction)
+        try:
+            run = run_suggestions(
+                config=cfg,
+                run_type=run_type,
+                direction=direction,
+                variant=slug,
+                shadow=True,
+                notify=False,
+                skip_dossiers=True,
+                snapshot=snapshot,
+            )
+            runs.append(run)
+        except Exception:
+            log.exception("Shadow variant %s failed", slug)
+    return runs
+
+
 def _run_buy_pipeline(
     config: dict,
     run_type: str,
@@ -709,6 +801,9 @@ def _run_buy_pipeline(
     top_k_override: int | None,
     skip_dossiers: bool,
     notify: bool,
+    variant: str = "champion",
+    shadow: bool = False,
+    snapshot: BuySnapshot | None = None,
 ) -> SuggestionRun:
     cfg = config
     if top_k_override is not None:
@@ -733,15 +828,16 @@ def _run_buy_pipeline(
         config=cfg,
         top_k=cfg["top_k"],
         direction="buy",
-        # Phase 14.1 (#90): champion run tagging.
-        variant="champion",
+        # Phase 14.1 (#90/#91): champion/challenger run tagging.
+        variant=variant,
         scoring_version=str(cfg.get("version", "")),
         git_sha=current_git_sha(),
-        is_shadow=False,
+        is_shadow=shadow,
     )
 
     try:
-        snapshot = build_buy_snapshot(cfg, limit=limit, now=started_at)
+        if snapshot is None:
+            snapshot = build_buy_snapshot(cfg, limit=limit, now=started_at)
         run.universe_size = snapshot.universe_size
         run.excluded_held = snapshot.excluded_held
         run.excluded_rejected = snapshot.excluded_rejected
@@ -768,7 +864,7 @@ def _run_buy_pipeline(
         run.all_candidates = scored
         run.top_candidates = [s for s in scored if s.gates_failed == 0][:top_k]
 
-        if not skip_dossiers and run.top_candidates:
+        if not shadow and not skip_dossiers and run.top_candidates:
             log.info(
                 "Generating dossiers for top %d candidates",
                 len(run.top_candidates),
@@ -792,7 +888,7 @@ def _run_buy_pipeline(
         if not dry_run:
             inserted_id = _persist_run(run)
 
-            if notify and run.top_candidates:
+            if notify and not shadow and run.top_candidates:
                 # 1. Create outcome-tracking records
                 try:
                     create_outcomes_for_run(
@@ -848,6 +944,9 @@ def _run_sell_pipeline(
     top_k_override: int | None,
     skip_dossiers: bool,
     notify: bool,
+    variant: str = "champion",
+    shadow: bool = False,
+    snapshot: SellSnapshot | None = None,
 ) -> SuggestionRun:
     """Sell-side pipeline. Universe = active holdings."""
     cfg = config
@@ -873,15 +972,16 @@ def _run_sell_pipeline(
         config=cfg,
         top_k=cfg["top_k"],
         direction="sell",
-        # Phase 14.1 (#90): champion run tagging.
-        variant="champion",
+        # Phase 14.1 (#90/#91): champion/challenger run tagging.
+        variant=variant,
         scoring_version=str(cfg.get("version", "")),
         git_sha=current_git_sha(),
-        is_shadow=False,
+        is_shadow=shadow,
     )
 
     try:
-        snapshot = build_sell_snapshot(cfg, limit=limit, now=started_at)
+        if snapshot is None:
+            snapshot = build_sell_snapshot(cfg, limit=limit, now=started_at)
         run.universe_size = snapshot.universe_size
         # held is N/A for sell-side; excluded_held stays 0 (model default).
         run.excluded_rejected = snapshot.excluded_rejected
@@ -908,7 +1008,7 @@ def _run_sell_pipeline(
         run.all_candidates = scored
         run.top_candidates = [s for s in scored if s.gates_failed == 0][:top_k]
 
-        if not skip_dossiers and run.top_candidates:
+        if not shadow and not skip_dossiers and run.top_candidates:
             log.info(
                 "Generating sell-side dossiers for top %d candidates",
                 len(run.top_candidates),
@@ -935,7 +1035,7 @@ def _run_sell_pipeline(
         if not dry_run:
             inserted_id = _persist_run(run)
 
-            if notify and run.top_candidates:
+            if notify and not shadow and run.top_candidates:
                 try:
                     create_outcomes_for_run(
                         inserted_id,
@@ -1009,8 +1109,17 @@ def _persist_run(run: SuggestionRun):
 
 
 def get_latest_run(direction: SuggestionDirection | None = None) -> dict | None:
-    """Most recent successful/partial run. Optionally filtered by direction."""
-    query: dict = {"status": {"$in": ["success", "partial"]}}
+    """Most recent successful/partial run. Optionally filtered by direction.
+
+    Phase 14.1 (#91): shadow runs are EXCLUDED — a persisted shadow run must
+    never be returned as the "latest" run (it has no dossiers and a non-champion
+    variant). `{"is_shadow": {"$ne": True}}` also matches legacy docs that
+    predate the field.
+    """
+    query: dict = {
+        "status": {"$in": ["success", "partial"]},
+        "is_shadow": {"$ne": True},
+    }
     if direction is not None:
         query["direction"] = direction
     return Collections.suggestion_runs().find_one(

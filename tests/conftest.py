@@ -26,6 +26,8 @@ _COLLECTION_NAMES = [
     "monitored_stocks_audit",
     "suggestion_outcomes",
     "suggestion_runs",
+    # Phase 14.1 (#91): the shadow runner reads the scoring-variant registry.
+    "scoring_variants",
     # #65: compute_dividend_drift reads these two as well.
     "dividend_announcements",
     "news_articles",
