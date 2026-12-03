@@ -17,6 +17,7 @@ from app.routers import (
     conversations,
     cost_basis,
     cron,
+    engine_lab,
     holdings,
     instruments,
     portfolio,
@@ -171,6 +172,7 @@ app.include_router(reconciliation.router)
 app.include_router(cost_basis.router)
 app.include_router(transactions.router)
 app.include_router(suggestions.router)
+app.include_router(engine_lab.router)
 app.include_router(cron.router)
 app.include_router(conversations.router)
 app.include_router(watchlist.router)

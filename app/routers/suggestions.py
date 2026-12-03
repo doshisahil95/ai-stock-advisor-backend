@@ -30,7 +30,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.db.client import Collections
 from app.models._common import utcnow
 from app.models.monitored_stock import MonitoredStockFeedbackPatch
-from app.services import monitored_stocks_audit_service
+from app.services import monitored_stocks_audit_service, variant_service
 from app.services.explainability import enrich_run
 from app.services.outcome_tracker import compute_system_performance
 
@@ -222,6 +222,43 @@ def get_performance(
     'higher is better' framing is preserved.
     """
     return compute_system_performance(direction=direction)
+
+
+# ─── Champion/challenger variants (Phase 14.1, #96) ──────────────────────────
+# The Engine Lab reads these: the registry list (champion + challengers +
+# retired, each with its latest variant_evaluations doc) and the user-only
+# promote/retire controls. Promotion makes a shadow the LIVE champion — the
+# engine loads the champion config from the registry on the next run.
+
+
+@router.get("/variants")
+def list_scoring_variants(
+    direction: str | None = Query(None, pattern="^(buy|sell)$"),
+) -> dict:
+    """List scoring_variants with each variant's latest evaluation (#96)."""
+    return {"variants": _decimal_to_jsonable(variant_service.list_variants(direction))}
+
+
+@router.post("/variants/{slug}/promote")
+def promote_scoring_variant(slug: str = Path(..., min_length=1)) -> dict:
+    """Promote a shadow variant to the live champion (user-only, #96)."""
+    try:
+        return variant_service.promote_variant(slug)
+    except variant_service.VariantNotFound:
+        raise HTTPException(status_code=404, detail=f"Variant {slug!r} not found")
+    except variant_service.VariantConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+
+
+@router.post("/variants/{slug}/retire")
+def retire_scoring_variant(slug: str = Path(..., min_length=1)) -> dict:
+    """Retire a variant so it stops being scored (user-only, #96)."""
+    try:
+        return variant_service.retire_variant(slug)
+    except variant_service.VariantNotFound:
+        raise HTTPException(status_code=404, detail=f"Variant {slug!r} not found")
+    except variant_service.VariantConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
 
 
 # ─── Manual run trigger (#55-followup) ───────────────────────────────────────
