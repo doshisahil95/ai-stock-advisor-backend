@@ -193,6 +193,18 @@ CRON_REGISTRY: list[CronSpec] = [
         command="scripts/track_suggestion_outcomes.py",
         log_file="cron-outcomes.log",
     ),
+    # Phase 14.1 (#93): weekly champion/challenger evaluation + promotion gate.
+    # Runs Sunday 08:00 IST, after the 07:00 suggestions + combined digest and
+    # after the weekday 19:45 outcome snapshots have matured the windows.
+    CronSpec(
+        cron_name="evaluate_variants",
+        description="Weekly variant evaluation + promotion gate (retire losers early)",
+        schedule_human="Sunday 08:00 IST",
+        expected_weekdays=SUNDAY,
+        cron_expr="0 8 * * 0",
+        command="scripts/evaluate_variants.py",
+        log_file="cron-variant-eval.log",
+    ),
     # Daily news body purge — storage hygiene (P2-4 / #13 / TD27)
     CronSpec(
         cron_name="purge_news_bodies",
