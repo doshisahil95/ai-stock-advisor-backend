@@ -182,6 +182,14 @@ class SuggestionRun(BaseDoc):
         description="Full ranked list including those below top-K cutoff",
     )
 
+    # Phase 14.1 (#94): per-run signal + gate liveness block, computed from
+    # `all_candidates` by `scoring_service.compute_signal_health`. Records, per
+    # signal, the raw-value present rate + spread/variance, and per gate the
+    # pass/fail/skip counts. The `check_signal_health` cron alerts when a signal
+    # goes INERT (all missing / zero spread) or a gate never fires. Default {} so
+    # every pre-#94 persisted run coerces cleanly.
+    signal_health: dict = Field(default_factory=dict)
+
     # Run-level metadata
     top_k: int = 10
     notes: str = ""

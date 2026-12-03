@@ -36,6 +36,7 @@ from app.services.price_service import (
 from app.services.scoring_service import (
     DEFAULT_CONFIG,
     DEFAULT_SELL_CONFIG,
+    compute_signal_health,
     current_git_sha,
     score_candidates,
     score_sell_candidates,
@@ -863,6 +864,9 @@ def _run_buy_pipeline(
         top_k = cfg["top_k"]
         run.all_candidates = scored
         run.top_candidates = [s for s in scored if s.gates_failed == 0][:top_k]
+        # Phase 14.1 (#94): per-run signal/gate liveness (computed from the full
+        # scored list; the monitor reads this block for the inert-signal alert).
+        run.signal_health = compute_signal_health(scored)
 
         if not shadow and not skip_dossiers and run.top_candidates:
             log.info(
@@ -1010,6 +1014,8 @@ def _run_sell_pipeline(
         top_k = cfg["top_k"]
         run.all_candidates = scored
         run.top_candidates = [s for s in scored if s.gates_failed == 0][:top_k]
+        # Phase 14.1 (#94): per-run signal/gate liveness (see buy pipeline).
+        run.signal_health = compute_signal_health(scored)
 
         if not shadow and not skip_dossiers and run.top_candidates:
             log.info(

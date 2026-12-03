@@ -550,6 +550,131 @@ def composite_for_candidate(
     )
 
 
+# ─────────────────────────────────────────────────────────────────────
+# Phase 14.1 (#94): per-run signal/gate liveness
+# ─────────────────────────────────────────────────────────────────────
+# Signals that are LEGITIMATELY binary (0 / 100) — a flat value across the
+# universe is normal, not inert. (is_ltcg_eligible: all holdings > 365d.)
+_BINARY_SIGNALS = frozenset({"is_ltcg_eligible"})
+# Minimum present samples before a zero-spread continuous signal is judged inert
+# (with 1-2 points a flat value is meaningless).
+_MIN_SPREAD_SAMPLES = 3
+
+
+def _parse_raw(raw: str) -> float | None:
+    """Parse a SignalScore.raw_value string to float, or None if absent."""
+    if raw is None or raw == "":
+        return None
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def compute_signal_health(candidates: list[CandidateScore]) -> dict:
+    """Per-run per-signal + per-gate health block (Phase 14.1, #94).
+
+    Reads the scored candidates (each carries `signals: list[SignalScore]` for
+    eligible candidates and `gates: list[GateResult]` for all) and returns a
+    JSON-safe block recording, per signal, the raw-value present rate and
+    spread/variance, and per gate the pass/fail/skip counts.
+
+    A signal is INERT when:
+      * every candidate's raw value is missing (`all_missing`), or
+      * for a continuous signal with >= `_MIN_SPREAD_SAMPLES` present values,
+        the raw values have ZERO cross-sectional spread (`zero_spread`).
+
+    This is the safety net that would have caught the dead-news bug (every
+    news raw value was None for ~3 months). It is computed from `raw_value`
+    (the actual extracted input), NOT `normalized_score`, because a constant
+    input normalizes to 50/None and would mask a dead signal.
+    """
+    n_candidates = len(candidates)
+    n_eligible = sum(1 for c in candidates if c.gates_failed == 0)
+
+    raw_by_signal: dict[str, list[float | None]] = {}
+    gate_counts: dict[str, dict[str, int]] = {}
+    for c in candidates:
+        for sig in c.signals:
+            raw_by_signal.setdefault(sig.signal_name, []).append(
+                _parse_raw(sig.raw_value)
+            )
+        for g in c.gates:
+            gc = gate_counts.setdefault(
+                g.gate_name, {"passed": 0, "failed": 0, "skipped": 0}
+            )
+            if g.skipped:
+                gc["skipped"] += 1
+            elif g.passed:
+                gc["passed"] += 1
+            else:
+                gc["failed"] += 1
+
+    signals: dict[str, dict] = {}
+    inert_signals: list[str] = []
+    for name, raws in raw_by_signal.items():
+        present_vals = [v for v in raws if v is not None]
+        present = len(present_vals)
+        n = len(raws)
+        stats: dict = {
+            "n": n,
+            "present": present,
+            "missing": n - present,
+            "present_pct": round(present / n * 100, 1) if n else 0.0,
+            "min": None,
+            "max": None,
+            "spread": None,
+            "mean": None,
+            "std": None,
+            "distinct": None,
+            "flat": False,
+            "inert": False,
+            "inert_reason": None,
+        }
+        if present_vals:
+            mn = min(present_vals)
+            mx = max(present_vals)
+            stats["min"] = round(mn, 4)
+            stats["max"] = round(mx, 4)
+            stats["spread"] = round(mx - mn, 4)
+            stats["mean"] = round(statistics.mean(present_vals), 4)
+            stats["std"] = round(statistics.pstdev(present_vals), 4)
+            stats["distinct"] = len(set(present_vals))
+            stats["flat"] = (mx - mn) == 0
+
+        if present == 0:
+            stats["inert"] = True
+            stats["inert_reason"] = "all_missing"
+        elif (
+            name not in _BINARY_SIGNALS
+            and present >= _MIN_SPREAD_SAMPLES
+            and stats["flat"]
+        ):
+            stats["inert"] = True
+            stats["inert_reason"] = "zero_spread"
+        if stats["inert"]:
+            inert_signals.append(name)
+        signals[name] = stats
+
+    gates = {
+        name: {
+            "passed": gc["passed"],
+            "failed": gc["failed"],
+            "skipped": gc["skipped"],
+            "fired": gc["failed"] > 0,
+        }
+        for name, gc in gate_counts.items()
+    }
+
+    return {
+        "n_candidates": n_candidates,
+        "n_eligible": n_eligible,
+        "signals": signals,
+        "gates": gates,
+        "inert_signals": sorted(inert_signals),
+    }
+
+
 def compute_confidence(
     fundamentals: dict | None,
     fundamentals_age_days: float | None,
