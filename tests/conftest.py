@@ -27,6 +27,9 @@ _COLLECTION_NAMES = [
     "monitored_stocks_audit",
     "suggestion_outcomes",
     "suggestion_runs",
+    # Phase 14.1 (#95): refresh_one appends immutable fundamentals snapshots.
+    "instruments_fundamentals",
+    "instruments_fundamentals_history",
     # Phase 14.1 (#91): the shadow runner reads the scoring-variant registry.
     "scoring_variants",
     # Phase 14.1 (#93): the variant evaluator writes variant_evaluations docs.

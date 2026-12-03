@@ -314,6 +314,24 @@ def ensure_all_indexes() -> dict[str, list[str]]:
         )
     )
 
+    # ─── instruments_fundamentals_history (Phase 14.1, #95) ──────────
+    # Append-only immutable fundamentals snapshots (one doc per ISIN per
+    # refresh) so fundamental signals are as-of backtestable. as-of reads use
+    # (isin, fetched_at desc); global recency scans use fetched_at desc.
+    # No unique constraint (each refresh is a new observation) and no TTL
+    # (history is kept).
+    results["instruments_fundamentals_history"] = (
+        Collections.instruments_fundamentals_history().create_indexes(
+            [
+                IndexModel(
+                    [("isin", ASCENDING), ("fetched_at", DESCENDING)],
+                    name="isin_fetched_desc",
+                ),
+                IndexModel([("fetched_at", DESCENDING)], name="fetched_at_desc"),
+            ]
+        )
+    )
+
     # ─── suggestion_runs ─────────────────────────────────────────────
     results["suggestion_runs"] = Collections.suggestion_runs().create_indexes(
         [

@@ -234,13 +234,32 @@ def refresh_one(isin: str, symbol: str, exchange: str = "NSE") -> dict | None:
     doc = _build_fundamentals_doc(isin, symbol, exchange, info)
     # Sanitize source_raw in-place before the Decimal128 conversion.
     doc["source_raw"] = _sanitize_for_bson(info)
+    converted = _convert_decimals_to_decimal128(doc)
 
     Collections.instruments_fundamentals().update_one(
         {"isin": isin},
-        {"$set": _convert_decimals_to_decimal128(doc)},
+        {"$set": converted},
         upsert=True,
     )
+    # Phase 14.1 (#95): append an immutable snapshot for as-of backtests.
+    _append_fundamentals_history(converted)
     return doc
+
+
+def _append_fundamentals_history(snapshot: dict) -> None:
+    """Append an immutable fundamentals snapshot (Phase 14.1, #95).
+
+    Best-effort: a history-append failure must NEVER break the live refresh
+    (the latest-only `instruments_fundamentals` upsert already succeeded). The
+    snapshot is stripped of any `_id` so Mongo assigns a fresh one (append-only).
+    """
+    doc = {k: v for k, v in snapshot.items() if k != "_id"}
+    try:
+        Collections.instruments_fundamentals_history().insert_one(doc)
+    except Exception:
+        log.exception(
+            "Failed to append fundamentals history for %s", snapshot.get("isin")
+        )
 
 
 def refresh_universe(instruments: list[dict], throttle_sec: float = 0.3) -> dict:

@@ -158,6 +158,17 @@ class Collections:
         return get_db()["instruments_fundamentals"]
 
     @staticmethod
+    def instruments_fundamentals_history() -> Collection:
+        """Append-only immutable fundamentals snapshots (Phase 14.1, #95).
+
+        `instruments_fundamentals` stays the latest-only read surface (upsert);
+        every refresh ALSO appends one doc here so fundamental signals become
+        as-of backtestable (before #95 only the latest snapshot survived).
+        One doc per ISIN per refresh; no TTL.
+        """
+        return get_db()["instruments_fundamentals_history"]
+
+    @staticmethod
     def suggestion_runs() -> Collection:
         """One doc per weekly suggestions cron run (append-only)."""
         return get_db()["suggestion_runs"]
