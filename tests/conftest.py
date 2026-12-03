@@ -19,6 +19,7 @@ _COLLECTION_NAMES = [
     "transactions",
     "holdings",
     "instruments",
+    "prices_daily",
     "recompute_locks",
     "reconciliation_snapshots",
     "user_profile",

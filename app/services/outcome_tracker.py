@@ -162,8 +162,20 @@ def _compute_nifty100_ew_return(
     isins: list[str],
     from_date: datetime,
     to_date: datetime,
+    cache: dict | None = None,
 ) -> float | None:
-    """Equal-weighted NIFTY 100 return between two dates (percent)."""
+    """Equal-weighted NIFTY 100 return between two dates (percent).
+
+    Phase 14.1 (#92): `cache` (a dict keyed by (from_date, to_date)) memoizes
+    within a single `snapshot_open_outcomes` call. Every candidate from one run
+    shares `suggested_at` (and therefore target_date), so this collapses the
+    per-outcome recompute from O(candidates) to O(1) per (run, window). The
+    cache is per-call (no module global), so there is no cross-run/test leakage;
+    `isins` is constant within a call so keying on the dates alone is correct.
+    """
+    key = (from_date, to_date)
+    if cache is not None and key in cache:
+        return cache[key]
     returns: list[float] = []
     for isin in isins:
         history_from = list(
@@ -191,9 +203,10 @@ def _compute_nifty100_ew_return(
         if p_from is None or p_to is None or p_from <= 0:
             continue
         returns.append((p_to / p_from - 1) * 100)
-    if not returns:
-        return None
-    return sum(returns) / len(returns)
+    result = sum(returns) / len(returns) if returns else None
+    if cache is not None:
+        cache[key] = result
+    return result
 
 
 def snapshot_open_outcomes() -> dict:
@@ -224,6 +237,9 @@ def snapshot_open_outcomes() -> dict:
         "snapshots_180d": 0,
         "expired": 0,
     }
+    # #92: per-call NIFTY-EW memo, keyed by (from_date, to_date). All candidates
+    # from one run share suggested_at, so this collapses the recompute.
+    nifty_cache: dict = {}
 
     for outcome in active_outcomes:
         suggested_at = outcome["suggested_at"]
@@ -284,6 +300,7 @@ def snapshot_open_outcomes() -> dict:
                     nifty100_isins,
                     suggested_at,
                     target_date,
+                    cache=nifty_cache,
                 )
                 if nifty_ret is not None:
                     updates[nifty_field] = Decimal128(str(round(nifty_ret, 4)))
@@ -319,7 +336,10 @@ def snapshot_open_outcomes() -> dict:
     return stats
 
 
-def compute_system_performance(direction: str | None = None) -> dict:
+def compute_system_performance(
+    direction: str | None = None,
+    variant: str | None = "champion",
+) -> dict:
     """Aggregate performance metrics across all tracked outcomes.
 
     Now also breaks out per-window aggregates by tracking_status bucket so
@@ -342,22 +362,41 @@ def compute_system_performance(direction: str | None = None) -> dict:
     Pre-F2 outcomes (no direction field) default to 'buy' via the Pydantic
     default and the Mongo query handles them by including {direction: 'buy'}
     OR {direction: {$exists: False}} when direction='buy' is requested.
+
+    Phase 14.1 (#92): `variant` filters by the scoring config that produced
+    each outcome. Default "champion" (matches {"variant":"champion"} OR the
+    field absent — legacy/pre-#90 outcomes) so the baseline stays champion-only
+    and is numerically unchanged now that shadow runs also create outcomes.
+    Pass a slug for one challenger, or variant=None for all variants (mixed —
+    diagnostics only).
     """
     coll = Collections.suggestion_outcomes()
 
-    # Direction filter for ALL queries below.
+    # Direction + variant filters, applied to ALL queries below.
+    filters: list[dict] = []
     if direction is None:
-        base_filter: dict = {}
+        pass
     elif direction == "buy":
         # Include pre-F2 outcomes that don't have the field.
-        base_filter = {
-            "$or": [
-                {"direction": "buy"},
-                {"direction": {"$exists": False}},
-            ]
-        }
+        filters.append(
+            {"$or": [{"direction": "buy"}, {"direction": {"$exists": False}}]}
+        )
     else:
-        base_filter = {"direction": direction}
+        filters.append({"direction": direction})
+    if variant == "champion":
+        # Legacy/pre-#90 outcomes have no variant field -> treat as champion.
+        filters.append(
+            {"$or": [{"variant": "champion"}, {"variant": {"$exists": False}}]}
+        )
+    elif variant is not None:
+        filters.append({"variant": variant})
+
+    if not filters:
+        base_filter: dict = {}
+    elif len(filters) == 1:
+        base_filter = filters[0]
+    else:
+        base_filter = {"$and": filters}
 
     def _q(extra: dict) -> dict:
         # #80 L4: combine base_filter + extra via $and unconditionally. The old

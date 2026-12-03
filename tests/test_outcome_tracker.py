@@ -25,6 +25,7 @@ def _outcome(
     direction: str = "buy",
     status: str = "open",
     suggested_at: datetime | None = None,
+    variant: str | None = "champion",
 ) -> dict:
     doc = {
         "isin": isin,
@@ -36,6 +37,8 @@ def _outcome(
         "suggested_rank": 1,
         "suggested_composite_score": score,
     }
+    if variant is not None:
+        doc["variant"] = variant
     if excess_30d is not None:
         doc["excess_return_30d"] = excess_30d
     return doc
@@ -129,6 +132,46 @@ def test_create_outcomes_stamps_variant_and_scoring_version(fake_db):
     assert doc is not None
     assert doc["variant"] == "champion"
     assert doc["scoring_version"] == "1.0.0-unit2"
+
+
+def test_compute_system_performance_default_is_champion_only(fake_db):
+    """#92: the default aggregate is champion-only (legacy no-variant docs count
+    as champion) so shadows don't pollute the baseline; a slug filters one
+    challenger; variant=None mixes all."""
+    coll = fake_db["suggestion_outcomes"]
+    coll.seed(
+        _outcome("INE000A01001", 90.0, 8.0, variant="champion"),
+        _outcome("INE000A01002", 70.0, 4.0, variant="challenger-x"),
+        _outcome("INE000A01003", 50.0, -1.0, variant=None),  # legacy -> champion
+    )
+    champ = compute_system_performance(direction="buy")
+    assert champ["windows"]["30d"]["samples"] == 2
+    ch = compute_system_performance(direction="buy", variant="challenger-x")
+    assert ch["windows"]["30d"]["samples"] == 1
+    allv = compute_system_performance(direction="buy", variant=None)
+    assert allv["windows"]["30d"]["samples"] == 3
+
+
+def test_nifty_ew_return_memoized_by_dates(fake_db):
+    """#92: the (from_date,to_date) cache avoids recomputing the NIFTY EW return."""
+    from app.services import outcome_tracker as ot
+
+    fake_db["prices_daily"].seed(
+        {"isin": "INE000A01001", "date": datetime(2026, 1, 1), "close": 100},
+        {"isin": "INE000A01001", "date": datetime(2026, 2, 1), "close": 110},
+    )
+    cache: dict = {}
+    r1 = ot._compute_nifty100_ew_return(
+        ["INE000A01001"], datetime(2026, 1, 1), datetime(2026, 2, 1), cache=cache
+    )
+    assert round(r1, 6) == 10.0
+    # Poison the DB: a non-memoized recompute would now return None.
+    fake_db["prices_daily"].delete_many({})
+    r2 = ot._compute_nifty100_ew_return(
+        ["INE000A01001"], datetime(2026, 1, 1), datetime(2026, 2, 1), cache=cache
+    )
+    assert r2 == r1
+    assert round(cache[(datetime(2026, 1, 1), datetime(2026, 2, 1))], 6) == 10.0
 
 
 def test_sell_rank_ic_uses_sign_flipped_excess(fake_db):

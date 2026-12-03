@@ -323,6 +323,17 @@ def ensure_all_indexes() -> dict[str, list[str]]:
                 name="run_date_ist_type",
             ),
             IndexModel([("status", ASCENDING)], name="status"),
+            # Phase 14.1 (#92): shadow-run retention. PARTIAL TTL so ONLY
+            # is_shadow=True runs expire (540d ~= 18mo); champion runs (no /
+            # False is_shadow) never match the partial filter -> kept forever.
+            # Separate ASC key from run_date_desc (same field, different
+            # direction + options) mirrors prices_intraday / cron_heartbeats.
+            IndexModel(
+                [("run_date", ASCENDING)],
+                name="run_date_shadow_ttl",
+                expireAfterSeconds=540 * 86400,
+                partialFilterExpression={"is_shadow": True},
+            ),
         ]
     )
 

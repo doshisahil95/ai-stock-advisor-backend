@@ -888,8 +888,10 @@ def _run_buy_pipeline(
         if not dry_run:
             inserted_id = _persist_run(run)
 
-            if notify and not shadow and run.top_candidates:
-                # 1. Create outcome-tracking records
+            # Phase 14.1 (#92): create outcomes for the champion (notify) AND
+            # for shadows (so a challenger is forward-scored) — but send the
+            # digest ONLY for the champion. Decoupled on purpose.
+            if (notify or shadow) and run.top_candidates:
                 try:
                     create_outcomes_for_run(
                         inserted_id,
@@ -902,7 +904,8 @@ def _run_buy_pipeline(
                 except Exception as exc:
                     log.error("create_outcomes_for_run failed: %s", exc)
 
-                # 2. Send email + ntfy digest
+            if notify and not shadow and run.top_candidates:
+                # Send email + ntfy digest
                 try:
                     delivery = send_weekly_digest(run, run_id=run.id)
                     log.info("Digest delivery result: %s", delivery)
@@ -1035,7 +1038,9 @@ def _run_sell_pipeline(
         if not dry_run:
             inserted_id = _persist_run(run)
 
-            if notify and not shadow and run.top_candidates:
+            # Phase 14.1 (#92): outcomes for the champion (notify) AND for
+            # shadows (forward-scoring); digest only for the champion.
+            if (notify or shadow) and run.top_candidates:
                 try:
                     create_outcomes_for_run(
                         inserted_id,
@@ -1048,11 +1053,12 @@ def _run_sell_pipeline(
                 except Exception as exc:
                     log.error("create_outcomes_for_run (sell) failed: %s", exc)
 
-                # The production --direction=both cron path emits ONE combined
-                # email + ntfy push via the shared digest delivery flow (see
-                # scripts/run_weekly_suggestions.py and digest_delivery).
-                # This send_weekly_digest call is the standalone --direction=sell
-                # path used by manual reruns and ad-hoc testing only.
+            # The production --direction=both cron path emits ONE combined
+            # email + ntfy push via the shared digest delivery flow (see
+            # scripts/run_weekly_suggestions.py and digest_delivery).
+            # This send_weekly_digest call is the standalone --direction=sell
+            # path used by manual reruns and ad-hoc testing only.
+            if notify and not shadow and run.top_candidates:
                 try:
                     delivery = send_weekly_digest(run, run_id=run.id)
                     log.info("Digest delivery (sell) result: %s", delivery)

@@ -76,8 +76,10 @@ def test_run_shadows_for_direction_persists_shadow_run(fake_db):
     doc = fake_db["suggestion_runs"].find_one({"is_shadow": True})
     assert doc is not None
     assert doc["variant"] == "momentum-heavy"
-    # Shadows never create outcomes.
-    assert fake_db["suggestion_outcomes"].count_documents({}) == 0
+    # Phase 14.1 (#92): shadows now create forward-scoring outcomes (tagged).
+    outs = list(fake_db["suggestion_outcomes"].find({"variant": "momentum-heavy"}))
+    assert len(outs) == 1
+    assert outs[0]["scoring_version"] == "shadow-test"
 
 
 def test_run_shadows_noop_without_registered_variants(fake_db):
