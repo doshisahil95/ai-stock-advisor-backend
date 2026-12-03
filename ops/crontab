@@ -33,6 +33,9 @@
 # evaluate_variants — Sunday 08:00 IST
 0 8 * * 0 cd /home/ubuntu/ai-stock-advisor-backend && PYTHONPATH=. /home/ubuntu/.local/bin/uv run python scripts/evaluate_variants.py >> /home/ubuntu/cron-variant-eval.log 2>&1
 
+# check_signal_health — Sunday 09:00 IST
+0 9 * * 0 cd /home/ubuntu/ai-stock-advisor-backend && PYTHONPATH=. /home/ubuntu/.local/bin/uv run python scripts/check_signal_health.py >> /home/ubuntu/cron-signal-health.log 2>&1
+
 # purge_news_bodies — daily 02:30 IST
 30 2 * * * cd /home/ubuntu/ai-stock-advisor-backend && PYTHONPATH=. /home/ubuntu/.local/bin/uv run python scripts/purge_news_bodies.py >> /home/ubuntu/cron-news-purge.log 2>&1
 
