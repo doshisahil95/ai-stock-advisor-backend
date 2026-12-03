@@ -22,6 +22,7 @@ Important design choice (changed in Commit A.5):
 from __future__ import annotations
 
 import logging
+import random
 from datetime import datetime, timezone, timedelta
 from decimal import Decimal
 from typing import Any
@@ -100,6 +101,55 @@ def spearman_ic(xs: list[float], ys: list[float]) -> float | None:
     if dx <= 0 or dy <= 0:
         return None
     return num / (dx ** 0.5 * dy ** 0.5)
+
+
+def mean(values: list[float]) -> float | None:
+    """Arithmetic mean, or None for an empty list. Shared #93 stats helper."""
+    return sum(values) / len(values) if values else None
+
+
+def hit_rate_pct(values: list[float]) -> float | None:
+    """Percent of values strictly > 0 (a 'win'), or None for an empty list.
+
+    Shared #93 stats helper: 'hit rate' = fraction of outcomes whose
+    (sign-flipped) excess return was positive.
+    """
+    if not values:
+        return None
+    return round(sum(1 for v in values if v > 0) / len(values) * 100, 1)
+
+
+def bootstrap_mean_ci(
+    diffs: list[float],
+    n_resamples: int = 1000,
+    ci_level: float = 0.95,
+    seed: int = 42,
+) -> tuple[float | None, float | None]:
+    """Percentile bootstrap CI for the mean of `diffs` (Phase 14.1, #93).
+
+    Pure stdlib (no numpy/scipy), deterministic via `seed`, so the promotion
+    gate's confidence interval is reproducible and testable. Resamples `diffs`
+    with replacement `n_resamples` times and returns the (ci_level) percentile
+    interval of the resampled means as (low, high). Returns (None, None) when
+    fewer than 2 diffs exist (a CI over a single point is meaningless).
+    """
+    n = len(diffs)
+    if n < 2:
+        return (None, None)
+    rng = random.Random(seed)
+    means: list[float] = []
+    for _ in range(n_resamples):
+        total = 0.0
+        for _ in range(n):
+            total += diffs[rng.randrange(n)]
+        means.append(total / n)
+    means.sort()
+    alpha = (1.0 - ci_level) / 2.0
+    lo_i = int(alpha * n_resamples)
+    hi_i = min(n_resamples - 1, int((1.0 - alpha) * n_resamples) - 1)
+    if lo_i < 0:
+        lo_i = 0
+    return (means[lo_i], means[hi_i])
 
 
 def create_outcomes_for_run(

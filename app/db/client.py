@@ -179,6 +179,18 @@ class Collections:
         return get_db()["scoring_variants"]
 
     @staticmethod
+    def variant_evaluations() -> Collection:
+        """Weekly champion/challenger evaluation snapshots (Phase 14.1, #93).
+
+        One doc per (variant, direction) per weekly evaluation run, written by
+        `scripts/evaluate_variants.py`: per-window rank IC, mean excess, hit
+        rate, paired excess-return diff vs champion + bootstrap 95% CI, top-K
+        turnover, and the pre-registered decision (promote/keep_shadow/retire/
+        insufficient_data). The Engine Lab (#96) reads these.
+        """
+        return get_db()["variant_evaluations"]
+
+    @staticmethod
     def tavily_quota() -> Collection:
         """Daily Tavily quota tracking (one doc per UTC date)."""
         return get_db()["tavily_quota"]

@@ -351,6 +351,27 @@ def ensure_all_indexes() -> dict[str, list[str]]:
         ]
     )
 
+    # ─── variant_evaluations (Phase 14.1, #93) ───────────────────────
+    # Weekly champion/challenger evaluation snapshots. One doc per
+    # (variant, direction) per run; the Engine Lab (#96) reads the latest per
+    # variant (variant_direction_evaluated_desc) and lists by decision.
+    results["variant_evaluations"] = (
+        Collections.variant_evaluations().create_indexes(
+            [
+                IndexModel(
+                    [
+                        ("variant", ASCENDING),
+                        ("direction", ASCENDING),
+                        ("evaluated_at", DESCENDING),
+                    ],
+                    name="variant_direction_evaluated_desc",
+                ),
+                IndexModel([("decision", ASCENDING)], name="decision"),
+                IndexModel([("evaluated_at", DESCENDING)], name="evaluated_at_desc"),
+            ]
+        )
+    )
+
     # ─── suggestion_outcomes ─────────────────────────────────────────
     results["suggestion_outcomes"] = Collections.suggestion_outcomes().create_indexes(
         [

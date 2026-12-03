@@ -29,6 +29,8 @@ _COLLECTION_NAMES = [
     "suggestion_runs",
     # Phase 14.1 (#91): the shadow runner reads the scoring-variant registry.
     "scoring_variants",
+    # Phase 14.1 (#93): the variant evaluator writes variant_evaluations docs.
+    "variant_evaluations",
     # #65: compute_dividend_drift reads these two as well.
     "dividend_announcements",
     "news_articles",

@@ -12,8 +12,11 @@ from bson import ObjectId
 
 from app.models.suggestion import CandidateScore
 from app.services.outcome_tracker import (
+    bootstrap_mean_ci,
     compute_system_performance,
     create_outcomes_for_run,
+    hit_rate_pct,
+    mean,
     spearman_ic,
 )
 
@@ -172,6 +175,38 @@ def test_nifty_ew_return_memoized_by_dates(fake_db):
     )
     assert r2 == r1
     assert round(cache[(datetime(2026, 1, 1), datetime(2026, 2, 1))], 6) == 10.0
+
+
+# ── shared #93 stats helpers (pure) ─────────────────────────────────────
+
+
+def test_mean_and_hit_rate_pct():
+    assert mean([]) is None
+    assert mean([1.0, 2.0, 3.0]) == 2.0
+    assert hit_rate_pct([]) is None
+    assert hit_rate_pct([1.0, -1.0, 2.0]) == 66.7
+    assert hit_rate_pct([-1.0, -2.0]) == 0.0
+
+
+def test_bootstrap_mean_ci_deterministic_and_brackets_mean():
+    diffs = [1.0, 2.0, 3.0, 4.0, 5.0]
+    lo1, hi1 = bootstrap_mean_ci(diffs, seed=42)
+    lo2, hi2 = bootstrap_mean_ci(diffs, seed=42)
+    assert (lo1, hi1) == (lo2, hi2)  # deterministic for a fixed seed
+    assert lo1 is not None and hi1 is not None
+    assert lo1 <= mean(diffs) <= hi1
+
+
+def test_bootstrap_mean_ci_needs_two_points():
+    assert bootstrap_mean_ci([]) == (None, None)
+    assert bootstrap_mean_ci([1.0]) == (None, None)
+
+
+def test_bootstrap_ci_excludes_zero_for_clearly_positive_diffs():
+    # All-positive diffs -> the 95% CI should sit entirely above zero.
+    diffs = [2.0, 2.5, 3.0, 2.2, 2.8, 3.1, 2.4, 2.6]
+    lo, hi = bootstrap_mean_ci(diffs, seed=7)
+    assert lo is not None and lo > 0
 
 
 def test_sell_rank_ic_uses_sign_flipped_excess(fake_db):
