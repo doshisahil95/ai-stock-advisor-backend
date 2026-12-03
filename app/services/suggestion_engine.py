@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+from dataclasses import dataclass
 from datetime import datetime, timezone, timedelta
 from decimal import Decimal
 
@@ -307,19 +308,27 @@ def filter_by_data_freshness(
     price_history_by_isin: dict[str, list[dict]],
     fundamentals_max_age_days: int = DEFAULT_FRESHNESS_DAYS,
     price_max_age_days: int = 5,
+    now: datetime | None = None,
 ) -> tuple[list[dict], int]:
     filtered: list[dict] = []
     dropped = 0
-    now = datetime.now(
-        timezone.utc
-    )  # tz-ok: aware base for price-date age compare (coerced aware below)
+    # `now` is injectable so callers (snapshot builders, tests) can pin the
+    # age reference; default preserves the historic aware-now behavior.
+    if now is None:
+        now = datetime.now(
+            timezone.utc
+        )  # tz-ok: aware base for price-date age compare (coerced aware below)
+    elif now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
 
     for c in candidates:
         isin = c["isin"]
         fundamentals = fundamentals_by_isin.get(isin)
         prices = price_history_by_isin.get(isin, [])
 
-        if not is_fundamentals_fresh(fundamentals, fundamentals_max_age_days):
+        if not is_fundamentals_fresh(
+            fundamentals, fundamentals_max_age_days, now=now
+        ):
             log.info("  Drop %s (%s): fundamentals stale or missing", c["symbol"], isin)
             dropped += 1
             continue
@@ -467,6 +476,231 @@ def run_suggestions(
     )
 
 
+# ─────────────────────────────────────────────────────────────────────
+# Phase 14.1 (#91): shared market snapshot
+# ─────────────────────────────────────────────────────────────────────
+#
+# build_*_snapshot does the expensive fetch (universe + fundamentals +
+# price history + news signals + earnings) ONCE; score_*_snapshot runs the
+# pure scoring over that frozen data. The champion pipeline builds a snapshot
+# and scores it; the shadow runner (#91) reuses the SAME snapshot to score
+# challenger configs — same universe/day, no extra fetches, no extra cost.
+
+
+@dataclass
+class BuySnapshot:
+    universe_size: int
+    excluded_held: int
+    excluded_rejected: int
+    excluded_acted: int
+    excluded_stale_data: int
+    candidates: list[dict]
+    fundamentals_by_isin: dict
+    price_history_by_isin: dict
+    news_signals_by_isin: dict
+    next_earnings_by_isin: dict
+
+
+@dataclass
+class SellSnapshot:
+    universe_size: int
+    excluded_rejected: int
+    excluded_acted: int
+    excluded_stale_data: int
+    candidates: list[dict]
+    holdings_by_isin: dict
+    portfolio_value: Decimal
+    fundamentals_by_isin: dict
+    price_history_by_isin: dict
+    news_signals_by_isin: dict
+    next_earnings_by_isin: dict
+
+
+def build_buy_snapshot(
+    cfg: dict,
+    limit: int | None = None,
+    now: datetime | None = None,
+) -> BuySnapshot:
+    """Fetch + freshness-filter the buy-side candidate pool once."""
+    started_at = now or utcnow()
+    universe = build_universe()
+    universe_size = len(universe)
+    log.info("Universe: %d names (NIFTY 100 + watchlist)", universe_size)
+
+    if limit:
+        universe = universe[:limit]
+        log.info("  --limit applied: %d stocks", len(universe))
+
+    held = get_held_isins()
+    # TD1/#43: buy pipeline only honors buy-side (or legacy/direction-less)
+    # feedback exclusions.
+    excluded = get_excluded_isins(now=started_at, direction="buy")
+    filtered, exclusions = filter_universe(universe, held, excluded)
+    log.info(
+        "Excluded: %d held, %d rejected (90d), %d acted (30d / F5b) "
+        "-> %d candidates pre-data-check",
+        exclusions["held"],
+        exclusions["rejected"],
+        exclusions["acted"],
+        len(filtered),
+    )
+
+    isins = [c["isin"] for c in filtered]
+    log.info("Loading fundamentals for %d candidates", len(isins))
+    fundamentals_map = get_fundamentals_bulk(isins)
+    log.info("  Fundamentals loaded: %d/%d", len(fundamentals_map), len(isins))
+
+    log.info("Loading price history for %d candidates", len(isins))
+    price_map = load_price_histories(isins, days=PRICE_HISTORY_DAYS)
+    loaded_prices = sum(1 for v in price_map.values() if v)
+    log.info("  Price histories loaded: %d/%d", loaded_prices, len(isins))
+
+    log.info("Computing news signals for %d candidates", len(isins))
+    news_map = compute_news_signals_bulk(isins, window_days=30)
+    candidates_with_news = sum(1 for s in news_map.values() if s.get("has_news"))
+    log.info("  Candidates with news: %d/%d", candidates_with_news, len(isins))
+
+    # F14: load earnings calendar so the earnings-proximity gate is active.
+    log.info("Loading earnings calendar for %d candidates", len(isins))
+    next_earnings_map = get_next_earnings_bulk(isins)
+    log.info("  Upcoming earnings events: %d/%d", len(next_earnings_map), len(isins))
+
+    filtered, stale_dropped = filter_by_data_freshness(
+        filtered,
+        fundamentals_map,
+        price_map,
+        fundamentals_max_age_days=cfg["freshness"]["fundamentals_max_age_days"],
+        price_max_age_days=cfg["freshness"]["prices_max_age_days"],
+        now=started_at,
+    )
+    log.info("After freshness filter: %d candidates", len(filtered))
+
+    return BuySnapshot(
+        universe_size=universe_size,
+        excluded_held=exclusions["held"],
+        excluded_rejected=exclusions["rejected"],
+        excluded_acted=exclusions["acted"],
+        excluded_stale_data=stale_dropped,
+        candidates=filtered,
+        fundamentals_by_isin=fundamentals_map,
+        price_history_by_isin=price_map,
+        news_signals_by_isin=news_map,
+        next_earnings_by_isin=next_earnings_map,
+    )
+
+
+def score_buy_snapshot(snapshot: BuySnapshot, cfg: dict) -> list:
+    """Pure buy-side scoring over a frozen snapshot (no fetches)."""
+    return score_candidates(
+        snapshot.candidates,
+        snapshot.fundamentals_by_isin,
+        snapshot.price_history_by_isin,
+        snapshot.news_signals_by_isin,
+        cfg,
+        next_earnings_by_isin=snapshot.next_earnings_by_isin,
+    )
+
+
+def build_sell_snapshot(
+    cfg: dict,
+    limit: int | None = None,
+    now: datetime | None = None,
+) -> SellSnapshot:
+    """Fetch + freshness-filter the sell-side (held) candidate pool once."""
+    started_at = now or utcnow()
+    holdings = get_active_holdings_full()
+    universe_size = len(holdings)
+    log.info("Universe: %d active holdings", universe_size)
+
+    # #80 M7: capture the full holding list BEFORE --limit truncation so
+    # portfolio_value always uses ALL active holdings.
+    all_holdings_for_pv = holdings
+    if limit:
+        holdings = holdings[:limit]
+        log.info("  --limit applied: %d holdings", len(holdings))
+
+    # TD1/#43: sell pipeline only honors sell-side (or legacy/direction-less)
+    # feedback exclusions.
+    excluded = get_excluded_isins(now=started_at, direction="sell")
+    filtered_holdings, exclusions = filter_sell_universe(holdings, excluded)
+    log.info(
+        "Excluded: %d rejected (90d), %d acted (30d / F5b) -> %d candidates "
+        "pre-data-check",
+        exclusions["rejected"],
+        exclusions["acted"],
+        len(filtered_holdings),
+    )
+
+    isins = [h["isin"] for h in filtered_holdings]
+    log.info("Loading fundamentals for %d holdings", len(isins))
+    fundamentals_map = get_fundamentals_bulk(isins)
+    log.info("  Fundamentals loaded: %d/%d", len(fundamentals_map), len(isins))
+
+    log.info("Loading price history for %d holdings", len(isins))
+    price_map = load_price_histories(isins, days=PRICE_HISTORY_DAYS)
+    loaded_prices = sum(1 for v in price_map.values() if v)
+    log.info("  Price histories loaded: %d/%d", loaded_prices, len(isins))
+
+    log.info("Computing news signals for %d holdings", len(isins))
+    news_map = compute_news_signals_bulk(isins, window_days=30)
+    candidates_with_news = sum(1 for s in news_map.values() if s.get("has_news"))
+    log.info("  Holdings with news: %d/%d", candidates_with_news, len(isins))
+
+    log.info("Loading earnings calendar for %d holdings", len(isins))
+    next_earnings_map = get_next_earnings_bulk(isins)
+    log.info("  Upcoming earnings events: %d/%d", len(next_earnings_map), len(isins))
+
+    # #76 U5-c / #80 M7: portfolio_value denominator = ALL active holdings.
+    all_active_isins = [h["isin"] for h in all_holdings_for_pv]
+    pv_prices = bulk_get_latest_prices(all_active_isins)
+    portfolio_value = compute_portfolio_value(all_holdings_for_pv, pv_prices)
+    log.info(
+        "  Portfolio value: INR %s (basis for portfolio_weight_pct, all %d "
+        "active holdings)",
+        portfolio_value,
+        len(holdings),
+    )
+
+    filtered_holdings, stale_dropped = filter_by_data_freshness(
+        filtered_holdings,
+        fundamentals_map,
+        price_map,
+        fundamentals_max_age_days=cfg["freshness"]["fundamentals_max_age_days"],
+        price_max_age_days=cfg["freshness"]["prices_max_age_days"],
+        now=started_at,
+    )
+    log.info("After freshness filter: %d holdings", len(filtered_holdings))
+
+    holdings_by_isin = {h["isin"]: h for h in filtered_holdings}
+    return SellSnapshot(
+        universe_size=universe_size,
+        excluded_rejected=exclusions["rejected"],
+        excluded_acted=exclusions["acted"],
+        excluded_stale_data=stale_dropped,
+        candidates=filtered_holdings,
+        holdings_by_isin=holdings_by_isin,
+        portfolio_value=portfolio_value,
+        fundamentals_by_isin=fundamentals_map,
+        price_history_by_isin=price_map,
+        news_signals_by_isin=news_map,
+        next_earnings_by_isin=next_earnings_map,
+    )
+
+
+def score_sell_snapshot(snapshot: SellSnapshot, cfg: dict) -> list:
+    """Pure sell-side scoring over a frozen snapshot (no fetches)."""
+    return score_sell_candidates(
+        snapshot.candidates,
+        snapshot.fundamentals_by_isin,
+        snapshot.price_history_by_isin,
+        snapshot.news_signals_by_isin,
+        snapshot.holdings_by_isin,
+        snapshot.next_earnings_by_isin,
+        snapshot.portfolio_value,
+        cfg,
+    )
+
+
 def _run_buy_pipeline(
     config: dict,
     run_type: str,
@@ -507,66 +741,15 @@ def _run_buy_pipeline(
     )
 
     try:
-        universe = build_universe()
-        run.universe_size = len(universe)
-        log.info("Universe: %d names (NIFTY 100 + watchlist)", len(universe))
+        snapshot = build_buy_snapshot(cfg, limit=limit, now=started_at)
+        run.universe_size = snapshot.universe_size
+        run.excluded_held = snapshot.excluded_held
+        run.excluded_rejected = snapshot.excluded_rejected
+        run.excluded_acted = snapshot.excluded_acted
+        run.excluded_stale_data = snapshot.excluded_stale_data
+        run.candidates_considered = len(snapshot.candidates)
 
-        if limit:
-            universe = universe[:limit]
-            log.info("  --limit applied: %d stocks", len(universe))
-
-        held = get_held_isins()
-        # TD1/#43: buy pipeline only honors buy-side (or legacy/direction-less)
-        # feedback exclusions.
-        excluded = get_excluded_isins(now=started_at, direction="buy")
-        filtered, exclusions = filter_universe(universe, held, excluded)
-        run.excluded_held = exclusions["held"]
-        run.excluded_rejected = exclusions["rejected"]
-        run.excluded_acted = exclusions["acted"]
-        log.info(
-            "Excluded: %d held, %d rejected (90d), %d acted (30d / F5b) "
-            "-> %d candidates pre-data-check",
-            exclusions["held"],
-            exclusions["rejected"],
-            exclusions["acted"],
-            len(filtered),
-        )
-
-        isins = [c["isin"] for c in filtered]
-        log.info("Loading fundamentals for %d candidates", len(isins))
-        fundamentals_map = get_fundamentals_bulk(isins)
-        log.info("  Fundamentals loaded: %d/%d", len(fundamentals_map), len(isins))
-
-        log.info("Loading price history for %d candidates", len(isins))
-        price_map = load_price_histories(isins, days=PRICE_HISTORY_DAYS)
-        loaded_prices = sum(1 for v in price_map.values() if v)
-        log.info("  Price histories loaded: %d/%d", loaded_prices, len(isins))
-
-        log.info("Computing news signals for %d candidates", len(isins))
-        news_map = compute_news_signals_bulk(isins, window_days=30)
-        candidates_with_news = sum(1 for s in news_map.values() if s.get("has_news"))
-        log.info("  Candidates with news: %d/%d", candidates_with_news, len(isins))
-
-        # F14: load earnings calendar for the universe so the
-        # earnings-proximity gate stops being skipped on buy-side.
-        log.info("Loading earnings calendar for %d candidates", len(isins))
-        next_earnings_map = get_next_earnings_bulk(isins)
-        log.info(
-            "  Upcoming earnings events: %d/%d", len(next_earnings_map), len(isins)
-        )
-
-        filtered, stale_dropped = filter_by_data_freshness(
-            filtered,
-            fundamentals_map,
-            price_map,
-            fundamentals_max_age_days=cfg["freshness"]["fundamentals_max_age_days"],
-            price_max_age_days=cfg["freshness"]["prices_max_age_days"],
-        )
-        run.excluded_stale_data = stale_dropped
-        run.candidates_considered = len(filtered)
-        log.info("After freshness filter: %d candidates", len(filtered))
-
-        if not filtered:
+        if not snapshot.candidates:
             run.status = "failed"
             run.error = "Zero candidates after filtering -- check data freshness"
             run.finished_at = utcnow()
@@ -575,15 +758,8 @@ def _run_buy_pipeline(
                 _persist_run(run)
             return run
 
-        log.info("Scoring %d candidates", len(filtered))
-        scored = score_candidates(
-            filtered,
-            fundamentals_map,
-            price_map,
-            news_map,
-            cfg,
-            next_earnings_by_isin=next_earnings_map,  # F14: activate gate
-        )
+        log.info("Scoring %d candidates", len(snapshot.candidates))
+        scored = score_buy_snapshot(snapshot, cfg)
         eligible_count = sum(1 for s in scored if s.gates_failed == 0)
         run.candidates_post_gates = eligible_count
         log.info("  Eligible after gates: %d", eligible_count)
@@ -599,7 +775,7 @@ def _run_buy_pipeline(
             )
             dossiers = generate_dossiers_for_top_k(
                 run.top_candidates,
-                fundamentals_map,
+                snapshot.fundamentals_by_isin,
                 direction="buy",
             )
             run.notes = _serialize_dossiers(dossiers)
@@ -705,93 +881,15 @@ def _run_sell_pipeline(
     )
 
     try:
-        holdings = get_active_holdings_full()
-        run.universe_size = len(holdings)
-        log.info("Universe: %d active holdings", len(holdings))
+        snapshot = build_sell_snapshot(cfg, limit=limit, now=started_at)
+        run.universe_size = snapshot.universe_size
+        # held is N/A for sell-side; excluded_held stays 0 (model default).
+        run.excluded_rejected = snapshot.excluded_rejected
+        run.excluded_acted = snapshot.excluded_acted
+        run.excluded_stale_data = snapshot.excluded_stale_data
+        run.candidates_considered = len(snapshot.candidates)
 
-        # #80 M7: capture the full holding list BEFORE --limit truncation so
-        # portfolio_value is always computed from ALL active holdings (not just
-        # the first N). The #76 U5-c fix correctly set the denominator to ALL
-        # active holdings, but that fix is bypassed when --limit truncates
-        # `holdings` before the portfolio_value computation below, overstating
-        # portfolio_weight_pct and potentially showing values > 100%.
-        all_holdings_for_pv = holdings
-
-        if limit:
-            holdings = holdings[:limit]
-            log.info("  --limit applied: %d holdings", len(holdings))
-
-        # TD1/#43: sell pipeline only honors sell-side (or legacy/direction-
-        # less) feedback exclusions.
-        excluded = get_excluded_isins(now=started_at, direction="sell")
-        filtered_holdings, exclusions = filter_sell_universe(holdings, excluded)
-        # Reuse the same SuggestionRun fields for visibility — held is N/A
-        # for sell-side so excluded_held stays 0.
-        run.excluded_held = 0
-        run.excluded_rejected = exclusions["rejected"]
-        run.excluded_acted = exclusions["acted"]
-        log.info(
-            "Excluded: %d rejected (90d), %d acted (30d / F5b) -> %d candidates "
-            "pre-data-check",
-            exclusions["rejected"],
-            exclusions["acted"],
-            len(filtered_holdings),
-        )
-
-        isins = [h["isin"] for h in filtered_holdings]
-        log.info("Loading fundamentals for %d holdings", len(isins))
-        fundamentals_map = get_fundamentals_bulk(isins)
-        log.info("  Fundamentals loaded: %d/%d", len(fundamentals_map), len(isins))
-
-        log.info("Loading price history for %d holdings", len(isins))
-        price_map = load_price_histories(isins, days=PRICE_HISTORY_DAYS)
-        loaded_prices = sum(1 for v in price_map.values() if v)
-        log.info("  Price histories loaded: %d/%d", loaded_prices, len(isins))
-
-        log.info("Computing news signals for %d holdings", len(isins))
-        news_map = compute_news_signals_bulk(isins, window_days=30)
-        candidates_with_news = sum(1 for s in news_map.values() if s.get("has_news"))
-        log.info("  Holdings with news: %d/%d", candidates_with_news, len(isins))
-
-        log.info("Loading earnings calendar for %d holdings", len(isins))
-        next_earnings_map = get_next_earnings_bulk(isins)
-        log.info(
-            "  Upcoming earnings events: %d/%d", len(next_earnings_map), len(isins)
-        )
-
-        # Compute portfolio value once. Uses bulk_get_latest_prices which
-        # prefers today's intraday quote then falls back to EOD.
-        # #76 U5-c: the denominator for portfolio_weight_pct must be the TOTAL
-        # portfolio, i.e. ALL active holdings — NOT the post-exclusion
-        # `filtered_holdings` (which drops rejected/acted names). Using the
-        # filtered subset understated the total and overstated every weight (a
-        # dossier could claim a weight > 100%). Price the full active set.
-        # #80 M7: use all_holdings_for_pv (full set, pre-limit) for the denominator.
-        all_active_isins = [h["isin"] for h in all_holdings_for_pv]
-        pv_prices = bulk_get_latest_prices(all_active_isins)
-        portfolio_value = compute_portfolio_value(all_holdings_for_pv, pv_prices)
-        log.info(
-            "  Portfolio value: INR %s (basis for portfolio_weight_pct, all %d "
-            "active holdings)",
-            portfolio_value,
-            len(holdings),
-        )
-
-        # Reuse buy-side freshness filter — same fundamentals/price age rules.
-        # filtered_holdings IS already a list of dicts with isin+symbol, so the
-        # signature lines up.
-        filtered_holdings, stale_dropped = filter_by_data_freshness(
-            filtered_holdings,
-            fundamentals_map,
-            price_map,
-            fundamentals_max_age_days=cfg["freshness"]["fundamentals_max_age_days"],
-            price_max_age_days=cfg["freshness"]["prices_max_age_days"],
-        )
-        run.excluded_stale_data = stale_dropped
-        run.candidates_considered = len(filtered_holdings)
-        log.info("After freshness filter: %d holdings", len(filtered_holdings))
-
-        if not filtered_holdings:
+        if not snapshot.candidates:
             run.status = "failed"
             run.error = "Zero sell candidates after filtering -- check holdings + data freshness"
             run.finished_at = utcnow()
@@ -800,20 +898,8 @@ def _run_sell_pipeline(
                 _persist_run(run)
             return run
 
-        # holdings_by_isin needed by score_sell_candidates for cost basis etc.
-        holdings_by_isin = {h["isin"]: h for h in filtered_holdings}
-
-        log.info("Scoring %d sell candidates", len(filtered_holdings))
-        scored = score_sell_candidates(
-            filtered_holdings,
-            fundamentals_map,
-            price_map,
-            news_map,
-            holdings_by_isin,
-            next_earnings_map,
-            portfolio_value,
-            cfg,
-        )
+        log.info("Scoring %d sell candidates", len(snapshot.candidates))
+        scored = score_sell_snapshot(snapshot, cfg)
         eligible_count = sum(1 for s in scored if s.gates_failed == 0)
         run.candidates_post_gates = eligible_count
         log.info("  Eligible after sell-side gates: %d", eligible_count)
@@ -829,11 +915,11 @@ def _run_sell_pipeline(
             )
             dossiers = generate_dossiers_for_top_k(
                 run.top_candidates,
-                fundamentals_map,
+                snapshot.fundamentals_by_isin,
                 direction="sell",
-                holdings_by_isin=holdings_by_isin,
-                portfolio_value=portfolio_value,
-                next_earnings_by_isin=next_earnings_map,
+                holdings_by_isin=snapshot.holdings_by_isin,
+                portfolio_value=snapshot.portfolio_value,
+                next_earnings_by_isin=snapshot.next_earnings_by_isin,
             )
             run.notes = _serialize_dossiers(dossiers)
         else:

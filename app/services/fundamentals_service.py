@@ -326,9 +326,15 @@ def get_latest_bulk(isins: list[str]) -> dict[str, dict]:
 
 
 def is_fresh(
-    fundamentals_doc: dict | None, max_age_days: int = DEFAULT_FRESHNESS_DAYS
+    fundamentals_doc: dict | None,
+    max_age_days: int = DEFAULT_FRESHNESS_DAYS,
+    now: datetime | None = None,
 ) -> bool:
-    """True if fundamentals were fetched within max_age_days."""
+    """True if fundamentals were fetched within max_age_days.
+
+    `now` is injectable so callers (the #91 snapshot builders, tests) can pin
+    the age reference; default preserves the historic aware-now behavior.
+    """
     if not fundamentals_doc:
         return False
     fetched_at = fundamentals_doc.get("fetched_at")
@@ -336,9 +342,13 @@ def is_fresh(
         return False
     if fetched_at.tzinfo is None:
         fetched_at = fetched_at.replace(tzinfo=timezone.utc)
-    age = (
-        datetime.now(timezone.utc) - fetched_at
-    )  # tz-ok: aware age diff (fetched_at coerced aware above)
+    if now is None:
+        now = datetime.now(
+            timezone.utc
+        )  # tz-ok: aware age diff base (fetched_at coerced aware above)
+    elif now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    age = now - fetched_at
     return age <= timedelta(days=max_age_days)
 
 
