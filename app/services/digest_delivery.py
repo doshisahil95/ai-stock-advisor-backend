@@ -90,6 +90,17 @@ def _format_score_breakdown_html(run: SuggestionRun, candidate: Any) -> str:
     )
 
 
+def _narrative_unavailable(dossier: dict) -> bool:
+    """True when the LLM narrative failed and the dossier is a fallback.
+
+    In that case every prose field is an "(unavailable: ...)" marker (or the
+    neutral hold_horizon="medium" default), so the email must not render them
+    as if they were authored. See #98 follow-up: the 2026-12-06 digest showed
+    raw "api_error: NotFoundError" strings in every candidate card.
+    """
+    return bool(dossier.get("narrative_unavailable"))
+
+
 def _dossier_extra_html(dossier: dict, direction: str) -> str:
     """#82: render the dossier fields that show on the card but were
     missing from the email — valuation_rationale, hold_horizon (+
@@ -102,6 +113,9 @@ def _dossier_extra_html(dossier: dict, direction: str) -> str:
 
     def _avail(s: str | None) -> str | None:
         return s if (s and not s.startswith("(")) else None
+
+    if _narrative_unavailable(dossier):
+        return ""
 
     parts: list[str] = []
 
@@ -159,6 +173,9 @@ def _dossier_extra_text(dossier: dict, direction: str) -> list[str]:
     def _avail(s: str | None) -> str | None:
         return s if (s and not s.startswith("(")) else None
 
+    if _narrative_unavailable(dossier):
+        return []
+
     lines: list[str] = []
 
     vr = _avail(dossier.get("valuation_rationale"))
@@ -210,6 +227,35 @@ def _format_no_candidates_html(run: SuggestionRun) -> str:
     )
 
 
+def _narrative_warning_html(dossiers: list[dict]) -> str:
+    """A visible banner when some/all LLM narratives failed.
+
+    Previously a full dossier outage silently produced score-only cards with
+    raw "(unavailable: api_error: ...)" strings. Now the cards stay clean and
+    this banner tells the user the narrative layer is degraded.
+    """
+    unavailable = sum(1 for d in dossiers if _narrative_unavailable(d))
+    if not unavailable:
+        return ""
+    return (
+        '<p style="margin: 0 0 12px; padding: 10px; background: #fef3c7; '
+        'border-left: 4px solid #d97706; font-size: 13px; color: #92400e;">'
+        f"⚠ Narrative unavailable for {unavailable} of {len(dossiers)} candidate(s) "
+        "this run (LLM error). Scores/gates below are valid; the narrative layer "
+        "will retry next week.</p>"
+    )
+
+
+def _narrative_warning_text(dossiers: list[dict]) -> str:
+    unavailable = sum(1 for d in dossiers if _narrative_unavailable(d))
+    if not unavailable:
+        return ""
+    return (
+        f"NOTE: narrative unavailable for {unavailable} of {len(dossiers)} "
+        "candidate(s) this run (LLM error). Scores/gates below are valid."
+    )
+
+
 def _format_email_html(run: SuggestionRun, dossiers: list[dict]) -> str:
     if not run.top_candidates:
         return _format_no_candidates_html(run)
@@ -220,15 +266,32 @@ def _format_email_html(run: SuggestionRun, dossiers: list[dict]) -> str:
         '<div style="font-family: -apple-system, BlinkMacSystemFont, sans-serif; max-width: 700px; margin: 0 auto; padding: 16px; color: #1a1a1a;">',
         f'<h1 style="font-size: 22px; margin-bottom: 4px;">Weekly Suggestions - {run.run_date_ist}</h1>',
         f'<p style="color: #666; margin-top: 0; font-size: 14px;">Universe: {run.universe_size} | Eligible: {run.candidates_post_gates} | Top: {len(run.top_candidates[:TOP_K_FOR_EMAIL])}</p>',
+        _narrative_warning_html(dossiers),
         '<hr style="border: none; border-top: 1px solid #e5e5e5; margin: 16px 0;">',
     ]
 
     for c in run.top_candidates[:TOP_K_FOR_EMAIL]:
         dossier = dossier_by_isin.get(c.isin, {})
-        plain_english = dossier.get("plain_english_summary") or dossier.get(
-            "one_line_thesis", "(no summary)"
+        unavailable = _narrative_unavailable(dossier)
+        plain_english = (
+            ""
+            if unavailable
+            else (
+                dossier.get("plain_english_summary")
+                or dossier.get("one_line_thesis", "(no summary)")
+            )
         )
-        verdict = dossier.get("valuation_verdict", "(no verdict)")
+        verdict = "" if unavailable else dossier.get("valuation_verdict", "(no verdict)")
+        summary_html = (
+            f'<p style="margin: 8px 0; font-size: 14px; color: #333; line-height: 1.5;">{plain_english}</p>'
+            if plain_english
+            else ""
+        )
+        verdict_html = (
+            f'<p style="margin: 6px 0 0; font-size: 12px; color: #555; font-style: italic;">Valuation: {verdict}</p>'
+            if verdict
+            else ""
+        )
 
         extra_html = _dossier_extra_html(dossier, run.direction)
         html_parts.append(
@@ -237,9 +300,9 @@ def _format_email_html(run: SuggestionRun, dossiers: list[dict]) -> str:
             f'<h2 style="font-size: 18px; margin: 0;">#{c.rank} {c.symbol}</h2>'
             f'<span style="font-family: monospace; font-size: 13px; color: #666;">composite {c.composite_score:.1f} | confidence {c.confidence_score:.0f}</span>'
             "</div>"
-            f'<p style="margin: 8px 0; font-size: 14px; color: #333; line-height: 1.5;">{plain_english}</p>'
+            f"{summary_html}"
             f"{_format_score_breakdown_html(run, c)}"
-            f'<p style="margin: 6px 0 0; font-size: 12px; color: #555; font-style: italic;">Valuation: {verdict}</p>'
+            f"{verdict_html}"
             + (f"\n{extra_html}" if extra_html else "")
             + "</div>"
         )
@@ -270,8 +333,12 @@ def _format_email_text(run: SuggestionRun, dossiers: list[dict]) -> str:
         "=" * 70,
         "",
     ]
+    warning = _narrative_warning_text(dossiers)
+    if warning:
+        lines.extend([warning, ""])
     for c in run.top_candidates[:TOP_K_FOR_EMAIL]:
         dossier = dossier_by_isin.get(c.isin, {})
+        unavailable = _narrative_unavailable(dossier)
         summary = dossier.get("plain_english_summary") or dossier.get(
             "one_line_thesis", "(none)"
         )
@@ -279,8 +346,9 @@ def _format_email_text(run: SuggestionRun, dossiers: list[dict]) -> str:
             f"#{c.rank} {c.symbol}  composite={c.composite_score:.1f}  conf={c.confidence_score:.0f}"
         )
         lines.append(f"  {_format_score_breakdown(run, c)}")
-        lines.append(f"  {summary}")
-        lines.append(f"  Valuation: {dossier.get('valuation_verdict', '(none)')}")
+        if not unavailable:
+            lines.append(f"  {summary}")
+            lines.append(f"  Valuation: {dossier.get('valuation_verdict', '(none)')}")
         # #82: add the fields shown on the card but missing from the email.
         lines.extend(_dossier_extra_text(dossier, run.direction))
         lines.append("")
@@ -364,10 +432,26 @@ def _format_side_html(
 
     for c in run.top_candidates[:TOP_K_FOR_EMAIL]:
         dossier = dossier_by_isin.get(c.isin, {})
-        plain_english = dossier.get("plain_english_summary") or dossier.get(
-            "one_line_thesis", "(no summary)"
+        unavailable = _narrative_unavailable(dossier)
+        plain_english = (
+            ""
+            if unavailable
+            else (
+                dossier.get("plain_english_summary")
+                or dossier.get("one_line_thesis", "(no summary)")
+            )
         )
-        verdict = dossier.get("valuation_verdict", "(no verdict)")
+        verdict = "" if unavailable else dossier.get("valuation_verdict", "(no verdict)")
+        summary_html = (
+            f'<p style="margin: 8px 0; font-size: 13px; color: #333; line-height: 1.5;">{plain_english}</p>'
+            if plain_english
+            else ""
+        )
+        verdict_html = (
+            f'<p style="margin: 4px 0 0; font-size: 11px; color: #555; font-style: italic;">Valuation: {verdict}</p>'
+            if verdict
+            else ""
+        )
 
         extra_html = _dossier_extra_html(dossier, run.direction)
         parts.append(
@@ -376,9 +460,9 @@ def _format_side_html(
             f'<h3 style="font-size: 16px; margin: 0;">#{c.rank} {c.symbol}</h3>'
             f'<span style="font-family: monospace; font-size: 12px; color: #666;">composite {c.composite_score:.1f} | confidence {c.confidence_score:.0f}</span>'
             "</div>"
-            f'<p style="margin: 8px 0; font-size: 13px; color: #333; line-height: 1.5;">{plain_english}</p>'
+            f"{summary_html}"
             f"{_format_score_breakdown_html(run, c)}"
-            f'<p style="margin: 4px 0 0; font-size: 11px; color: #555; font-style: italic;">Valuation: {verdict}</p>'
+            f"{verdict_html}"
             + (f"\n{extra_html}" if extra_html else "")
             + "</div>"
         )
@@ -397,11 +481,14 @@ def _format_combined_email_html(
         sell_run, sell_dossiers, "=== SELL-SIDE ===", "#dc2626"
     )
 
+    warning = _narrative_warning_html(buy_dossiers + sell_dossiers)
+
     return "\n".join(
         [
             '<div style="font-family: -apple-system, BlinkMacSystemFont, sans-serif; max-width: 700px; margin: 0 auto; padding: 16px; color: #1a1a1a;">',
             f'<h1 style="font-size: 22px; margin-bottom: 4px;">Weekly Suggestions — {buy_run.run_date_ist}</h1>',
             '<p style="color: #666; margin-top: 0; font-size: 13px;">Buy and sell sides delivered together.</p>',
+            warning,
             '<hr style="border: none; border-top: 1px solid #e5e5e5; margin: 16px 0;">',
             buy_block,
             '<hr style="border: none; border-top: 1px solid #e5e5e5; margin: 24px 0;">',
@@ -432,15 +519,17 @@ def _format_side_text(run: SuggestionRun, dossiers: list[dict], heading: str) ->
     lines = [heading]
     for c in run.top_candidates[:TOP_K_FOR_EMAIL]:
         dossier = dossier_by_isin.get(c.isin, {})
-        summary = dossier.get("plain_english_summary") or dossier.get(
-            "one_line_thesis", "(none)"
-        )
+        unavailable = _narrative_unavailable(dossier)
         lines.append(
             f"  #{c.rank} {c.symbol}  composite={c.composite_score:.1f}  conf={c.confidence_score:.0f}"
         )
         lines.append(f"    {_format_score_breakdown(run, c)}")
-        lines.append(f"    {summary}")
-        lines.append(f"    Valuation: {dossier.get('valuation_verdict', '(none)')}")
+        if not unavailable:
+            summary = dossier.get("plain_english_summary") or dossier.get(
+                "one_line_thesis", "(none)"
+            )
+            lines.append(f"    {summary}")
+            lines.append(f"    Valuation: {dossier.get('valuation_verdict', '(none)')}")
         # #82: add fields shown on the card (valuation_rationale, horizon, stop/target).
         lines.extend(_dossier_extra_text(dossier, run.direction))
     return "\n".join(lines)
@@ -452,18 +541,18 @@ def _format_combined_email_text(
     sell_run: SuggestionRun,
     sell_dossiers: list[dict],
 ) -> str:
-    return "\n".join(
-        [
-            f"Weekly Suggestions - {buy_run.run_date_ist}",
-            "=" * 70,
-            "",
-            _format_side_text(buy_run, buy_dossiers, "=== BUY-SIDE ==="),
-            "",
-            _format_side_text(sell_run, sell_dossiers, "=== SELL-SIDE ==="),
-            "",
-            f"Open: {DEFAULT_DASHBOARD_URL}",
-        ]
-    )
+    warning = _narrative_warning_text(buy_dossiers + sell_dossiers)
+    parts = [f"Weekly Suggestions - {buy_run.run_date_ist}", "=" * 70, ""]
+    if warning:
+        parts += [warning, ""]
+    parts += [
+        _format_side_text(buy_run, buy_dossiers, "=== BUY-SIDE ==="),
+        "",
+        _format_side_text(sell_run, sell_dossiers, "=== SELL-SIDE ==="),
+        "",
+        f"Open: {DEFAULT_DASHBOARD_URL}",
+    ]
+    return "\n".join(parts)
 
 
 def _format_combined_ntfy_body(buy_run: SuggestionRun, sell_run: SuggestionRun) -> str:

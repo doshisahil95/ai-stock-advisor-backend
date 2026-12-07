@@ -25,7 +25,11 @@ class Settings(BaseSettings):
 
     # Anthropic
     ANTHROPIC_API_KEY: str
-    ANTHROPIC_MODEL_PRIMARY: str = "claude-sonnet-4-5"
+    # Sonnet 4.5 is RETIRED on the first-party Claude API (404 NotFoundError);
+    # every dossier failed the 2026-12-06 run. claude-sonnet-4-6 is the
+    # available same-price successor ($3/$15 per MTok). Haiku 4.5 remains
+    # available and is used for the news classifier.
+    ANTHROPIC_MODEL_PRIMARY: str = "claude-sonnet-4-6"
     ANTHROPIC_MODEL_FAST: str = "claude-haiku-4-5"
 
     # Tavily

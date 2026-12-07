@@ -136,7 +136,7 @@ The full set of settings is defined in `app/config/settings.py` as a Pydantic v2
 | `MONGODB_URI` | str | Full Atlas connection string `mongodb+srv://<user>:<pass>@personal.3eano.mongodb.net/...` |
 | `MONGODB_DB_NAME` | str | Database name. Production: `portfolio_advisor` |
 | `ANTHROPIC_API_KEY` | str | Anthropic API key for Claude (Sonnet + Haiku) |
-| `ANTHROPIC_MODEL_PRIMARY` | str | Claude Sonnet 4.5 model ID for dossier authoring |
+| `ANTHROPIC_MODEL_PRIMARY` | str | Claude Sonnet model ID for dossier authoring (default `claude-sonnet-4-6`; Sonnet 4.5 is retired on the first-party API) |
 | `ANTHROPIC_MODEL_FAST` | str | Claude Haiku 4.5 model ID for news classification |
 | `TAVILY_API_KEY` | str | Tavily search API key |
 | `TAVILY_DAILY_CALL_LIMIT` | int | Hard ceiling on Tavily calls per UTC day (resets 00:00 UTC); enforced in tavily_client before every call |
