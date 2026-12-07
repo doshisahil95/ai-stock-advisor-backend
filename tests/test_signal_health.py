@@ -164,18 +164,21 @@ def test_neutral_flat_news_signals_not_inert():
     assert health["inert_signals"] == []
 
 
-def test_non_neutral_zero_spread_news_signal_is_inert():
-    cands = [
-        _cand(f"INE000A0100{i}", [_sig("news_net_sentiment", "0.0000")]) for i in range(1, 5)
-    ]
-    # all-zero sentiment is the neutral baseline too -> benign
-    assert compute_signal_health(cands)["signals"]["news_net_sentiment"]["inert"] is False
-    # a flat NON-neutral value is suspicious
-    cands2 = [
-        _cand(f"INE000A0100{i}", [_sig("news_net_sentiment", "42.0000")])
+def test_news_signals_exempt_from_zero_spread_but_dead_when_all_missing():
+    # Event-driven news signals can legitimately be flat at any value (quiet
+    # week / no new stories), so a zero spread is NOT inert for them.
+    for val in ("0.0000", "42.0000"):
+        cands = [
+            _cand(f"INE000A0100{i}", [_sig("news_net_sentiment", val)])
+            for i in range(1, 5)
+        ]
+        assert compute_signal_health(cands)["signals"]["news_net_sentiment"]["inert"] is False
+    # But a feed that is entirely MISSING for everyone is still dead.
+    dead = [
+        _cand(f"INE000A0100{i}", [_sig("news_net_sentiment", "", available=False)])
         for i in range(1, 5)
     ]
-    assert compute_signal_health(cands2)["signals"]["news_net_sentiment"]["inert"] is True
+    assert compute_signal_health(dead)["signals"]["news_net_sentiment"]["inert"] is True
 
 
 def test_optional_target_price_proximity_all_missing_not_inert():
