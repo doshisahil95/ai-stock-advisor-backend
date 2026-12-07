@@ -205,19 +205,6 @@ CRON_REGISTRY: list[CronSpec] = [
         command="scripts/evaluate_variants.py",
         log_file="cron-variant-eval.log",
     ),
-    # Phase 14.1 (#94): weekly signal-liveness monitor. Runs Sunday 09:00 IST,
-    # after the 07:00 suggestions run has recorded each run's `signal_health`
-    # block. Alerts (errors channel + email) when a signal goes inert or a gate
-    # never fires — the safety net for the dead-news class of bug.
-    CronSpec(
-        cron_name="check_signal_health",
-        description="Weekly signal-liveness monitor (inert signals / never-fired gates)",
-        schedule_human="Sunday 09:00 IST",
-        expected_weekdays=SUNDAY,
-        cron_expr="0 9 * * 0",
-        command="scripts/check_signal_health.py",
-        log_file="cron-signal-health.log",
-    ),
     # Daily news body purge — storage hygiene (P2-4 / #13 / TD27)
     CronSpec(
         cron_name="purge_news_bodies",

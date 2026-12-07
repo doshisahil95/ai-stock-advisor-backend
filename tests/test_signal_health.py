@@ -141,3 +141,48 @@ def test_empty_candidates_is_safe():
     assert health["n_candidates"] == 0
     assert health["signals"] == {}
     assert health["inert_signals"] == []
+
+
+def test_neutral_flat_news_signals_not_inert():
+    """#98 follow-up: a quiet week (velocity 1.0 / counts 0) is not a dead feed."""
+    cands = [
+        _cand(
+            f"INE000A0100{i}",
+            [
+                _sig("news_story_velocity", "1.0000"),
+                _sig("news_story_count", "0.0000"),
+                _sig("high_severity_negative_count", "0.0000"),
+            ],
+        )
+        for i in range(1, 5)
+    ]
+    health = compute_signal_health(cands)
+    for name in ("news_story_velocity", "news_story_count", "high_severity_negative_count"):
+        s = health["signals"][name]
+        assert s["flat"] is True
+        assert s["inert"] is False, name
+    assert health["inert_signals"] == []
+
+
+def test_non_neutral_zero_spread_news_signal_is_inert():
+    cands = [
+        _cand(f"INE000A0100{i}", [_sig("news_net_sentiment", "0.0000")]) for i in range(1, 5)
+    ]
+    # all-zero sentiment is the neutral baseline too -> benign
+    assert compute_signal_health(cands)["signals"]["news_net_sentiment"]["inert"] is False
+    # a flat NON-neutral value is suspicious
+    cands2 = [
+        _cand(f"INE000A0100{i}", [_sig("news_net_sentiment", "42.0000")])
+        for i in range(1, 5)
+    ]
+    assert compute_signal_health(cands2)["signals"]["news_net_sentiment"]["inert"] is True
+
+
+def test_optional_target_price_proximity_all_missing_not_inert():
+    cands = [
+        _cand("INE000A01001", [_sig("target_price_proximity", "", available=False)]),
+        _cand("INE000A01002", [_sig("target_price_proximity", "", available=False)]),
+    ]
+    health = compute_signal_health(cands)
+    assert health["signals"]["target_price_proximity"]["inert"] is False
+    assert health["inert_signals"] == []
