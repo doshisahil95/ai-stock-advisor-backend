@@ -1062,3 +1062,100 @@ def evaluate_target_price_alerts(rows: list[dict]) -> int:
         fired += 1
 
     return fired
+
+
+def compute_ew_benchmark_return(
+    isins: list[str],
+    from_date: datetime,
+    to_date: datetime,
+    cache: dict | None = None,
+) -> float | None:
+    """Equal-weighted NIFTY 100 return between two dates (percent).
+
+    The SINGLE implementation of the EW-NIFTY return (Phase 14.2, #99). It
+    lives here, next to the price data, and is imported by:
+      * outcome_tracker._compute_nifty100_ew_return (forward scoring), and
+      * suggestion_engine (relative-strength signals).
+
+    `cache` is a per-call dict keyed by (from_date, to_date). Every candidate
+    from one run shares `suggested_at` (and therefore the target dates), so
+    this collapses the per-outcome recompute from O(candidates) to O(1) per
+    (run, window). The cache is per-call (no module global), so there is no
+    cross-run/test leakage; `isins` is constant within a call so keying on the
+    dates alone is correct.
+    """
+    key = (from_date, to_date)
+    if cache is not None and key in cache:
+        return cache[key]
+    returns: list[float] = []
+    for isin in isins:
+        history_from = list(
+            Collections.prices_daily()
+            .find(
+                {"isin": isin, "date": {"$lte": from_date}},
+                {"close": 1, "date": 1},
+            )
+            .sort("date", -1)
+            .limit(1)
+        )
+        history_to = list(
+            Collections.prices_daily()
+            .find(
+                {"isin": isin, "date": {"$lte": to_date}},
+                {"close": 1, "date": 1},
+            )
+            .sort("date", -1)
+            .limit(1)
+        )
+        if not history_from or not history_to:
+            continue
+        p_from = _flt_price(history_from[0].get("close"))
+        p_to = _flt_price(history_to[0].get("close"))
+        if p_from is None or p_to is None or p_from <= 0:
+            continue
+        returns.append((p_to / p_from - 1) * 100)
+    result = sum(returns) / len(returns) if returns else None
+    if cache is not None:
+        cache[key] = result
+    return result
+
+
+def _flt_price(value) -> float | None:
+    """Coerce a Mongo price (Decimal128 / Decimal / float) to float."""
+    if value is None:
+        return None
+    if isinstance(value, Decimal128):
+        return float(value.to_decimal())
+    if isinstance(value, Decimal):
+        return float(value)
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def compute_ew_return_from_histories(
+    price_history_by_isin: dict,
+    isins: list[str],
+    lookback_days: int,
+) -> float | None:
+    """Equal-weighted return over `lookback_days` from already-loaded histories.
+
+    Phase 14.2 (#99): snapshot-side counterpart of
+    `compute_ew_benchmark_return` (which reads point-in-time closes from Mongo).
+    Both return an equal-weighted percent return; this one reuses the price
+    histories the suggestion snapshot already fetched, so relative-strength
+    signals add no extra DB reads. Histories are newest-first, matching
+    `get_price_history`.
+    """
+    returns: list[float] = []
+    for isin in isins:
+        history = price_history_by_isin.get(isin) or []
+        if len(history) <= lookback_days:
+            continue
+        latest = _flt_price(history[0].get("close"))
+        old = _flt_price(history[lookback_days].get("close"))
+        if latest is None or old is None or old <= 0:
+            continue
+        returns.append((latest / old - 1) * 100)
+    return sum(returns) / len(returns) if returns else None

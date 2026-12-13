@@ -216,47 +216,14 @@ def _compute_nifty100_ew_return(
 ) -> float | None:
     """Equal-weighted NIFTY 100 return between two dates (percent).
 
-    Phase 14.1 (#92): `cache` (a dict keyed by (from_date, to_date)) memoizes
-    within a single `snapshot_open_outcomes` call. Every candidate from one run
-    shares `suggested_at` (and therefore target_date), so this collapses the
-    per-outcome recompute from O(candidates) to O(1) per (run, window). The
-    cache is per-call (no module global), so there is no cross-run/test leakage;
-    `isins` is constant within a call so keying on the dates alone is correct.
+    Thin wrapper around `price_service.compute_ew_benchmark_return` (the single
+    implementation, #99) so forward scoring and the relative-strength signals
+    share exactly one benchmark calculation. `cache` is a per-call dict keyed
+    by (from_date, to_date).
     """
-    key = (from_date, to_date)
-    if cache is not None and key in cache:
-        return cache[key]
-    returns: list[float] = []
-    for isin in isins:
-        history_from = list(
-            Collections.prices_daily()
-            .find(
-                {"isin": isin, "date": {"$lte": from_date}},
-                {"close": 1, "date": 1},
-            )
-            .sort("date", -1)
-            .limit(1)
-        )
-        history_to = list(
-            Collections.prices_daily()
-            .find(
-                {"isin": isin, "date": {"$lte": to_date}},
-                {"close": 1, "date": 1},
-            )
-            .sort("date", -1)
-            .limit(1)
-        )
-        if not history_from or not history_to:
-            continue
-        p_from = _flt(history_from[0]["close"])
-        p_to = _flt(history_to[0]["close"])
-        if p_from is None or p_to is None or p_from <= 0:
-            continue
-        returns.append((p_to / p_from - 1) * 100)
-    result = sum(returns) / len(returns) if returns else None
-    if cache is not None:
-        cache[key] = result
-    return result
+    from app.services.price_service import compute_ew_benchmark_return
+
+    return compute_ew_benchmark_return(isins, from_date, to_date, cache=cache)
 
 
 def snapshot_open_outcomes() -> dict:

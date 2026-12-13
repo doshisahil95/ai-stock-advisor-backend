@@ -1,9 +1,9 @@
-"""Seed the Phase 14.2 (#98) champion + v1 shadow-baseline variants.
+"""Seed the Phase 14.2 champion + shadow-baseline variants.
 
-Class B (ship-and-monitor): the live config is DEFAULT_CONFIG (v2, adds the
-stored-but-unused fundamentals). The pre-#98 config is kept as a SHADOW
-variant so the champion/challenger harness can measure v2 vs v1 on the same
-universe/day and decide whether to KEEP the new signals.
+Class B (ship-and-monitor): the live config is DEFAULT_CONFIG (v3, adds
+relative strength on top of the #98 fundamentals). The pre-#98 config (v1) and
+the #98 config (v2) are kept as SHADOW variants so the harness measures each
+change against the exact config it replaces on the same universe/day.
 
 Idempotent (upsert by `_id`). Run as a MODULE from the repo root:
     PYTHONPATH=. uv run python -m scripts.seed_phase14_2_variants --dry-run
@@ -26,27 +26,44 @@ log = logging.getLogger("seed_phase14_2_variants")
 
 def _variants() -> list[dict]:
     from app.models._common import utcnow
-    from app.services.scoring_service import DEFAULT_CONFIG, LEGACY_CONFIG_V1
+    from app.services.scoring_service import (
+        DEFAULT_CONFIG,
+        LEGACY_CONFIG_V1,
+        LEGACY_CONFIG_V2,
+    )
 
     now = utcnow()
     return [
         {
             "_id": "champion",
-            "label": "Live champion (v2: +forward P/E, PEG, profit margin, beta)",
-            "description": "Phase 14.2 #98 live config. Ship-and-monitor; the v1 baseline is the shadow.",
+            "label": "Live champion (v3: v2 + relative strength vs NIFTY)",
+            "description": "Phase 14.2 #99 live config. v2 is the shadow baseline.",
             "direction": "buy",
             "config": DEFAULT_CONFIG,
             "feature_flags": {},
             "status": "champion",
-            "hypothesis": "The stored-but-unused fundamentals (forward P/E, PEG, profit margin, beta) add predictive signal.",
-            "expected_effect": "Valuation gets cheaper/forward-looking names; quality gains profitability + risk-tilt.",
+            "hypothesis": "Relative strength vs the equal-weighted NIFTY 100 improves momentum ranking.",
+            "expected_effect": "Names that beat the market on 3m/6m get a momentum boost.",
+            "created_at": now,
+            "updated_at": now,
+        },
+        {
+            "_id": "v2-baseline",
+            "label": "#98 baseline (v2: +unused fundamentals)",
+            "description": "The champion after #98. Shadow so relative strength must prove itself.",
+            "direction": "buy",
+            "config": LEGACY_CONFIG_V2,
+            "feature_flags": {},
+            "status": "shadow",
+            "hypothesis": "Relative-strength signals improve on the v2 signal set.",
+            "expected_effect": "If v3 does not beat this, the relative-strength signals get dropped.",
             "created_at": now,
             "updated_at": now,
         },
         {
             "_id": "v1-baseline",
             "label": "Pre-#98 baseline (v1 signal set)",
-            "description": "The champion before #98. Kept as a shadow so the new signals must prove themselves.",
+            "description": "The champion before #98. Kept as a shadow for reference.",
             "direction": "buy",
             "config": LEGACY_CONFIG_V1,
             "feature_flags": {},

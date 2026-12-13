@@ -1,19 +1,23 @@
-"""Hermetic tests for Phase 14.2 (#98) config-driven signal sets.
+"""Hermetic tests for Phase 14.2 (#98/#99) config-driven signal sets.
 
-v1 (LEGACY_CONFIG_V1) is the pre-#98 baseline; v2 (DEFAULT_CONFIG) adds
-forward P/E, PEG, profit margin, and beta. The harness scores them as
-champion + shadow, so the signal-set switch must be config-driven.
+v1 (LEGACY_CONFIG_V1) is the pre-#98 baseline; v2 adds the unused
+fundamentals; v3 (DEFAULT_CONFIG) adds relative strength vs the
+equal-weighted NIFTY 100. The harness scores champion + shadows on the same
+snapshot, so the signal-set switch must be config-driven.
 """
 
 from __future__ import annotations
 
 from datetime import datetime, timedelta
 
+from app.services.price_service import compute_ew_return_from_histories
 from app.services.scoring_service import (
     DEFAULT_CONFIG,
     GROUP_SIGNALS,
     GROUP_SIGNALS_V2,
+    GROUP_SIGNALS_V3,
     LEGACY_CONFIG_V1,
+    LEGACY_CONFIG_V2,
     extract_signals,
     group_signals_for_config,
     score_candidates,
@@ -36,10 +40,12 @@ FUNDAMENTALS = {
 }
 
 
-def test_v2_config_is_live_and_v1_is_legacy():
-    assert DEFAULT_CONFIG["signal_set"] == "v2"
+def test_v3_config_is_live_and_baselines_are_legacy():
+    assert DEFAULT_CONFIG["signal_set"] == "v3"
+    assert LEGACY_CONFIG_V2["signal_set"] == "v2"
     assert "signal_set" not in LEGACY_CONFIG_V1
-    assert group_signals_for_config(DEFAULT_CONFIG) is GROUP_SIGNALS_V2
+    assert group_signals_for_config(DEFAULT_CONFIG) is GROUP_SIGNALS_V3
+    assert group_signals_for_config(LEGACY_CONFIG_V2) is GROUP_SIGNALS_V2
     assert group_signals_for_config(LEGACY_CONFIG_V1) is GROUP_SIGNALS
 
 
@@ -63,8 +69,12 @@ def test_v2_groups_include_new_signals():
 
 
 def _prices() -> list[dict]:
+    # newest first (index 0 = latest close 129), matching get_price_history.
     base = datetime(2026, 1, 1)
-    return [{"date": base + timedelta(days=i), "close": 100 + i} for i in range(130)]
+    return [
+        {"date": base + timedelta(days=129 - i), "close": 129 - i}
+        for i in range(130)
+    ]
 
 
 def _candidates():
@@ -85,13 +95,54 @@ def _score(config):
     )
 
 
-def test_v2_scoring_uses_new_signals():
+def test_v3_scoring_uses_new_signals():
     scored = _score(DEFAULT_CONFIG)
     names = {s.signal_name for s in scored[0].signals}
-    assert {"pe_forward", "peg_ratio", "profit_margin", "beta"} <= names
+    assert {
+        "pe_forward",
+        "peg_ratio",
+        "profit_margin",
+        "beta",
+        "relative_strength_3m",
+        "relative_strength_6m",
+    } <= names
 
 
 def test_v1_scoring_omits_new_signals():
     scored = _score(LEGACY_CONFIG_V1)
     names = {s.signal_name for s in scored[0].signals}
     assert not ({"pe_forward", "peg_ratio", "profit_margin", "beta"} & names)
+
+
+def test_relative_strength_is_stock_minus_benchmark():
+    # Stock doubles the benchmark's 3m return -> positive relative strength.
+    bench_hist = {"INE000N01001": [{"close": 163}, {"close": 100}] + [{}] * 62}
+    bench_hist["INE000N01002"] = [{"close": 163}, {"close": 100}] + [{}] * 62
+    bench_isins = ["INE000N01001", "INE000N01002"]
+    bench_3m = compute_ew_return_from_histories(bench_hist, bench_isins, 1)
+    assert round(bench_3m, 2) == 63.0
+
+    sig = extract_signals(
+        FUNDAMENTALS,
+        _prices(),
+        None,
+        signal_set="v3",
+        benchmark_returns={"3m": bench_3m, "6m": None},
+    )
+    # newest-first prices 129..66 -> index 63 = 66, so return_3m = 95.45%.
+    assert round(sig["return_3m"], 2) == 95.45
+    assert round(sig["relative_strength_3m"], 2) == 32.45
+    assert sig["relative_strength_6m"] is None
+
+
+def test_v1_has_no_relative_strength():
+    sig = extract_signals(FUNDAMENTALS, _prices(), None, signal_set="v1")
+    assert "relative_strength_3m" not in sig
+    assert "relative_strength_6m" not in sig
+
+
+def test_v3_groups_include_relative_strength():
+    assert set(GROUP_SIGNALS_V3["momentum"]) >= {
+        "relative_strength_3m",
+        "relative_strength_6m",
+    }

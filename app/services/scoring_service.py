@@ -48,8 +48,10 @@ LEGACY_CONFIG_V1 = {
     "version": "1.0.0-unit2",
 }
 
-DEFAULT_CONFIG = {
-    # signal_set selects GROUP_SIGNALS_V2 (v1 configs omit the key -> v1).
+# Phase 14.2 (#99): v2 is the #98 baseline (kept as a shadow so v3 is
+# measured against the exact config it replaces). v3 adds relative strength
+# vs the equal-weighted NIFTY 100 (3m / 6m) to the momentum group.
+LEGACY_CONFIG_V2 = {
     "signal_set": "v2",
     "weights": {
         "quality": 0.30,
@@ -80,6 +82,40 @@ DEFAULT_CONFIG = {
     },
     "top_k": 10,
     "version": "2.0.0-phase14.2",
+}
+
+
+DEFAULT_CONFIG = {
+    "signal_set": "v3",
+    "weights": {
+        "quality": 0.30,
+        "valuation": 0.25,
+        "momentum": 0.25,
+        "news": 0.20,
+    },
+    "gates": {
+        "max_debt_to_equity": 1.5,
+        "min_return_on_equity": 0.10,
+        "min_market_cap_inr": 10_000 * 1_00_00_000,
+        "max_high_severity_negative_news_30d": 1,
+        "earnings_proximity_days": 5,
+    },
+    "freshness": {
+        "fundamentals_max_age_days": 14,
+        "prices_max_age_days": 5,
+    },
+    "scoring": {
+        "lower_is_better": [
+            "debt_to_equity",
+            "pe_ratio",
+            "pb_ratio",
+            "pe_forward",
+            "peg_ratio",
+            "beta",
+        ],
+    },
+    "top_k": 10,
+    "version": "3.0.0-phase14.2",
 }
 
 
@@ -350,15 +386,19 @@ def extract_signals(
     price_history: list[dict],
     news_signals: dict | None,
     signal_set: str = "v1",
+    benchmark_returns: dict | None = None,
 ) -> dict[str, float | None]:
     """Pull all raw signal values from fundamentals + price history + news.
 
-    Phase 14.2 (#98): `signal_set="v2"` adds the stored-but-unused fundamentals
-    (forward P/E, PEG, profit margin, beta). v1 (default) keeps the exact
-    pre-#98 shape so a v1 config is a valid shadow baseline.
+    Phase 14.2 (#98/#99): v2 adds the stored-but-unused fundamentals (forward
+    P/E, PEG, profit margin, beta); v3 adds relative strength vs the
+    equal-weighted NIFTY 100 over 3m/6m. v1 (default) keeps the exact pre-#98
+    shape so it is a valid shadow baseline.
     """
     signals: dict[str, float | None] = {}
     v2_fields = ("pe_forward", "peg_ratio", "profit_margin", "beta")
+    is_v2 = signal_set in ("v2", "v3")
+    is_v3 = signal_set == "v3"
 
     if fundamentals:
         signals["return_on_equity"] = _flt(fundamentals.get("return_on_equity"))
@@ -369,7 +409,7 @@ def extract_signals(
         signals["pb_ratio"] = _flt(fundamentals.get("pb_ratio"))
         signals["earnings_growth_yoy"] = _flt(fundamentals.get("earnings_growth_yoy"))
         signals["revenue_growth_yoy"] = _flt(fundamentals.get("revenue_growth_yoy"))
-        if signal_set == "v2":
+        if is_v2:
             for field in v2_fields:
                 signals[field] = _flt(fundamentals.get(field))
     else:
@@ -382,7 +422,7 @@ def extract_signals(
             "pb_ratio",
             "earnings_growth_yoy",
             "revenue_growth_yoy",
-        ] + ([*v2_fields] if signal_set == "v2" else []):
+        ] + ([*v2_fields] if is_v2 else []):
             signals[k] = None
 
     if price_history and len(price_history) >= 2:
@@ -426,6 +466,19 @@ def extract_signals(
         signals["return_6m"] = None
         signals["dist_from_52w_high_pct"] = None
         signals["dist_from_52w_low_pct"] = None
+
+    if is_v3:
+        bench = benchmark_returns or {}
+        rs_3m = signals.get("return_3m")
+        rs_6m = signals.get("return_6m")
+        bench_3m = bench.get("3m")
+        bench_6m = bench.get("6m")
+        signals["relative_strength_3m"] = (
+            rs_3m - bench_3m if rs_3m is not None and bench_3m is not None else None
+        )
+        signals["relative_strength_6m"] = (
+            rs_6m - bench_6m if rs_6m is not None and bench_6m is not None else None
+        )
 
     if news_signals and news_signals.get("has_news"):
         # #80 M3: use .get() not bracket access — a legacy/partial news dict
@@ -502,9 +555,45 @@ GROUP_SIGNALS_V2 = {
 }
 
 
+# Phase 14.2 (#99): v3 = v2 + relative strength vs the equal-weighted NIFTY 100
+# (stock return - index return over 3m / 6m). Momentum gets small tilts.
+GROUP_SIGNALS_V3 = {
+    "quality": {
+        "return_on_equity": 0.30,
+        "return_on_assets": 0.15,
+        "operating_margin": 0.15,
+        "debt_to_equity": 0.15,
+        "profit_margin": 0.15,
+        "beta": 0.10,
+    },
+    "valuation": {
+        "pe_ratio": 0.40,
+        "pb_ratio": 0.20,
+        "earnings_growth_yoy": 0.15,
+        "pe_forward": 0.15,
+        "peg_ratio": 0.10,
+    },
+    "momentum": {
+        "return_3m": 0.20,
+        "return_6m": 0.25,
+        "dist_from_52w_high_pct": 0.20,
+        "relative_strength_3m": 0.20,
+        "relative_strength_6m": 0.15,
+    },
+    "news": {
+        "news_net_sentiment": 0.55,
+        "news_story_velocity": 0.25,
+        "news_story_count": 0.20,
+    },
+}
+
+
 def group_signals_for_config(config: dict | None) -> dict[str, dict[str, float]]:
     """Resolve the buy-side group signal map for a config (default v1)."""
-    if (config or {}).get("signal_set") == "v2":
+    signal_set = (config or {}).get("signal_set")
+    if signal_set == "v3":
+        return GROUP_SIGNALS_V3
+    if signal_set == "v2":
         return GROUP_SIGNALS_V2
     return GROUP_SIGNALS
 
@@ -827,6 +916,8 @@ def score_candidates(
     news_signals_by_isin: dict[str, dict],
     config: dict | None = None,
     next_earnings_by_isin: dict[str, datetime] | None = None,
+    benchmark_price_history_by_isin: dict | None = None,
+    benchmark_isins: list[str] | None = None,
 ) -> list[CandidateScore]:
     """Score all candidates and return ranked CandidateScore objects.
 
@@ -839,6 +930,15 @@ def score_candidates(
     next_earnings_map = next_earnings_by_isin or {}
     signal_set = cfg.get("signal_set", "v1")
     group_signals_def = group_signals_for_config(cfg)
+    benchmark_returns: dict = {}
+    if signal_set == "v3" and benchmark_isins:
+        from app.services.price_service import compute_ew_return_from_histories
+
+        bench_hist = benchmark_price_history_by_isin or {}
+        benchmark_returns = {
+            "3m": compute_ew_return_from_histories(bench_hist, benchmark_isins, 63),
+            "6m": compute_ew_return_from_histories(bench_hist, benchmark_isins, 126),
+        }
 
     candidate_signals: dict[str, dict[str, float | None]] = {}
     for c in candidates:
@@ -848,6 +948,7 @@ def score_candidates(
             price_history_by_isin.get(isin, []),
             news_signals_by_isin.get(isin),
             signal_set=signal_set,
+            benchmark_returns=benchmark_returns,
         )
 
     candidate_gates: dict[str, list[GateResult]] = {}

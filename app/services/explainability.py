@@ -142,6 +142,20 @@ SIGNAL_META: dict[str, dict[str, str]] = {
         "formatter_kind": "percent_already",
         "fundamentals_field": None,
     },
+    "relative_strength_3m": {
+        "display_name": "Relative Strength vs NIFTY (3m)",
+        "short_description": "The stock's 3-month return minus the equal-weighted NIFTY 100 return over the same window.",
+        "what_higher_means": "Positive means the stock beat the market; relative momentum tends to persist.",
+        "formatter_kind": "percent_already",
+        "fundamentals_field": None,
+    },
+    "relative_strength_6m": {
+        "display_name": "Relative Strength vs NIFTY (6m)",
+        "short_description": "The stock's 6-month return minus the equal-weighted NIFTY 100 return over the same window.",
+        "what_higher_means": "Positive means the stock outperformed the market over the medium term.",
+        "formatter_kind": "percent_already",
+        "fundamentals_field": None,
+    },
     # News signals — raw values are persisted in sig["raw_value"] post-A3+A4
     # (Chat 5 commit 2). Rendered via the per-signal formatter_kind below.
     "news_net_sentiment": {
@@ -495,6 +509,8 @@ _GROUP_TO_SIGNALS: dict[str, set[str]] = {
         "return_3m",
         "return_6m",
         "dist_from_52w_high_pct",
+        "relative_strength_3m",
+        "relative_strength_6m",
     },
     "news": {
         "news_net_sentiment",

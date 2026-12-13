@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone, timedelta
 from decimal import Decimal
 
@@ -374,6 +374,16 @@ def load_price_histories(
     return out
 
 
+def load_nifty100_isins() -> list[str]:
+    """ISINs for the NIFTY 100 benchmark (relative-strength signals, #99)."""
+    return [
+        d["isin"]
+        for d in Collections.instruments().find(
+            {"in_nifty100": True}, {"_id": 0, "isin": 1}
+        )
+    ]
+
+
 # ─────────────────────────────────────────────────────────────────────
 # Sell-side helpers
 # ─────────────────────────────────────────────────────────────────────
@@ -523,6 +533,11 @@ class BuySnapshot:
     price_history_by_isin: dict
     news_signals_by_isin: dict
     next_earnings_by_isin: dict
+    # Phase 14.2 (#99): NIFTY 100 price histories for relative-strength
+    # signals. Defaulted so v1/v2 snapshots (and tests) need not populate it;
+    # only built when cfg.signal_set == "v3" to avoid extra reads.
+    benchmark_price_history_by_isin: dict = field(default_factory=dict)
+    benchmark_isins: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -600,6 +615,21 @@ def build_buy_snapshot(
     )
     log.info("After freshness filter: %d candidates", len(filtered))
 
+    # Phase 14.2 (#99): benchmark histories are only needed by v3 (relative
+    # strength) and are loaded once per snapshot, so the champion and every
+    # shadow variant share the identical benchmark. v1/v2 skip the reads.
+    benchmark_isins: list[str] = []
+    benchmark_map: dict[str, list[dict]] = {}
+    if cfg.get("signal_set") == "v3":
+        benchmark_isins = load_nifty100_isins()
+        benchmark_map = load_price_histories(
+            benchmark_isins, days=PRICE_HISTORY_DAYS
+        )
+        log.info(
+            "Loaded NIFTY 100 benchmark histories for %d ISINs",
+            len(benchmark_isins),
+        )
+
     return BuySnapshot(
         universe_size=universe_size,
         excluded_held=exclusions["held"],
@@ -611,6 +641,8 @@ def build_buy_snapshot(
         price_history_by_isin=price_map,
         news_signals_by_isin=news_map,
         next_earnings_by_isin=next_earnings_map,
+        benchmark_price_history_by_isin=benchmark_map,
+        benchmark_isins=benchmark_isins,
     )
 
 
@@ -623,6 +655,8 @@ def score_buy_snapshot(snapshot: BuySnapshot, cfg: dict) -> list:
         snapshot.news_signals_by_isin,
         cfg,
         next_earnings_by_isin=snapshot.next_earnings_by_isin,
+        benchmark_price_history_by_isin=snapshot.benchmark_price_history_by_isin,
+        benchmark_isins=snapshot.benchmark_isins,
     )
 
 
