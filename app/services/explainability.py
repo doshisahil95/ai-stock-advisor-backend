@@ -63,6 +63,20 @@ SIGNAL_META: dict[str, dict[str, str]] = {
         "formatter_kind": "percent_decimal",
         "fundamentals_field": "operating_margin",
     },
+    "profit_margin": {
+        "display_name": "Net Profit Margin",
+        "short_description": "Bottom-line profit as a percentage of revenue after all costs and taxes.",
+        "what_higher_means": "Higher means the business keeps more of every rupee of sales.",
+        "formatter_kind": "percent_decimal",
+        "fundamentals_field": "profit_margin",
+    },
+    "beta": {
+        "display_name": "Beta",
+        "short_description": "How much the stock moves relative to the broad market.",
+        "what_higher_means": "Lower means less volatility/tail risk; higher means amplified market moves.",
+        "formatter_kind": "ratio",
+        "fundamentals_field": "beta",
+    },
     "debt_to_equity": {
         "display_name": "Debt-to-Equity (D/E)",
         "short_description": "How much debt the company carries compared to shareholder equity.",
@@ -91,6 +105,20 @@ SIGNAL_META: dict[str, dict[str, str]] = {
         "what_higher_means": "Higher is better. Sustained double-digit growth is a positive valuation signal.",
         "formatter_kind": "percent_decimal",
         "fundamentals_field": "earnings_growth_yoy",
+    },
+    "pe_forward": {
+        "display_name": "Forward P/E",
+        "short_description": "Price relative to next year's expected earnings (forward P/E).",
+        "what_higher_means": "Lower means cheaper on expected earnings; very high means the market is pricing in strong growth.",
+        "formatter_kind": "multiple",
+        "fundamentals_field": "pe_forward",
+    },
+    "peg_ratio": {
+        "display_name": "PEG Ratio",
+        "short_description": "P/E relative to expected earnings growth (price/earnings-to-growth).",
+        "what_higher_means": "Lower is better: you are paying less for each unit of growth.",
+        "formatter_kind": "multiple",
+        "fundamentals_field": "peg_ratio",
     },
     # Momentum signals
     "return_3m": {
@@ -453,11 +481,15 @@ _GROUP_TO_SIGNALS: dict[str, set[str]] = {
         "return_on_assets",
         "operating_margin",
         "debt_to_equity",
+        "profit_margin",
+        "beta",
     },
     "valuation": {
         "pe_ratio",
         "pb_ratio",
         "earnings_growth_yoy",
+        "pe_forward",
+        "peg_ratio",
     },
     "momentum": {
         "return_3m",

@@ -20,7 +20,10 @@ from app.models.suggestion import CandidateScore, GateResult, SignalScore
 
 log = logging.getLogger(__name__)
 
-DEFAULT_CONFIG = {
+# Phase 14.2 (#98): v1 = the pre-#98 signal set (kept so the harness can score
+# it as a shadow against the live v2 champion). v2 adds the stored-but-unused
+# fundamentals (forward P/E, PEG, profit margin, beta) to the buy groups.
+LEGACY_CONFIG_V1 = {
     "weights": {
         "quality": 0.30,
         "valuation": 0.25,
@@ -32,11 +35,6 @@ DEFAULT_CONFIG = {
         "min_return_on_equity": 0.10,
         "min_market_cap_inr": 10_000 * 1_00_00_000,
         "max_high_severity_negative_news_30d": 1,
-        # F14: shared between buy and sell via evaluate_earnings_proximity_gate.
-        # Both pipelines thread next_earnings_by_isin -- see
-        # suggestion_engine._run_buy_pipeline and _run_sell_pipeline.
-        # When earnings_calendar has no entry, the gate reports skipped
-        # (which counts as passed) so missing data does not exclude.
         "earnings_proximity_days": 5,
     },
     "freshness": {
@@ -48,6 +46,40 @@ DEFAULT_CONFIG = {
     },
     "top_k": 10,
     "version": "1.0.0-unit2",
+}
+
+DEFAULT_CONFIG = {
+    # signal_set selects GROUP_SIGNALS_V2 (v1 configs omit the key -> v1).
+    "signal_set": "v2",
+    "weights": {
+        "quality": 0.30,
+        "valuation": 0.25,
+        "momentum": 0.25,
+        "news": 0.20,
+    },
+    "gates": {
+        "max_debt_to_equity": 1.5,
+        "min_return_on_equity": 0.10,
+        "min_market_cap_inr": 10_000 * 1_00_00_000,
+        "max_high_severity_negative_news_30d": 1,
+        "earnings_proximity_days": 5,
+    },
+    "freshness": {
+        "fundamentals_max_age_days": 14,
+        "prices_max_age_days": 5,
+    },
+    "scoring": {
+        "lower_is_better": [
+            "debt_to_equity",
+            "pe_ratio",
+            "pb_ratio",
+            "pe_forward",
+            "peg_ratio",
+            "beta",
+        ],
+    },
+    "top_k": 10,
+    "version": "2.0.0-phase14.2",
 }
 
 
@@ -317,9 +349,16 @@ def extract_signals(
     fundamentals: dict | None,
     price_history: list[dict],
     news_signals: dict | None,
+    signal_set: str = "v1",
 ) -> dict[str, float | None]:
-    """Pull all raw signal values from fundamentals + price history + news."""
+    """Pull all raw signal values from fundamentals + price history + news.
+
+    Phase 14.2 (#98): `signal_set="v2"` adds the stored-but-unused fundamentals
+    (forward P/E, PEG, profit margin, beta). v1 (default) keeps the exact
+    pre-#98 shape so a v1 config is a valid shadow baseline.
+    """
     signals: dict[str, float | None] = {}
+    v2_fields = ("pe_forward", "peg_ratio", "profit_margin", "beta")
 
     if fundamentals:
         signals["return_on_equity"] = _flt(fundamentals.get("return_on_equity"))
@@ -330,6 +369,9 @@ def extract_signals(
         signals["pb_ratio"] = _flt(fundamentals.get("pb_ratio"))
         signals["earnings_growth_yoy"] = _flt(fundamentals.get("earnings_growth_yoy"))
         signals["revenue_growth_yoy"] = _flt(fundamentals.get("revenue_growth_yoy"))
+        if signal_set == "v2":
+            for field in v2_fields:
+                signals[field] = _flt(fundamentals.get(field))
     else:
         for k in [
             "return_on_equity",
@@ -340,7 +382,7 @@ def extract_signals(
             "pb_ratio",
             "earnings_growth_yoy",
             "revenue_growth_yoy",
-        ]:
+        ] + ([*v2_fields] if signal_set == "v2" else []):
             signals[k] = None
 
     if price_history and len(price_history) >= 2:
@@ -426,6 +468,45 @@ GROUP_SIGNALS = {
         "news_story_count": 0.20,
     },
 }
+
+
+# Phase 14.2 (#98): v2 adds the stored-but-unused fundamentals. Group weights
+# are unchanged; the new signals take small tilts so the change is a measured
+# additive bet (Class B), not a wholesale reweighting.
+GROUP_SIGNALS_V2 = {
+    "quality": {
+        "return_on_equity": 0.30,
+        "return_on_assets": 0.15,
+        "operating_margin": 0.15,
+        "debt_to_equity": 0.15,
+        "profit_margin": 0.15,
+        "beta": 0.10,
+    },
+    "valuation": {
+        "pe_ratio": 0.40,
+        "pb_ratio": 0.20,
+        "earnings_growth_yoy": 0.15,
+        "pe_forward": 0.15,
+        "peg_ratio": 0.10,
+    },
+    "momentum": {
+        "return_3m": 0.30,
+        "return_6m": 0.40,
+        "dist_from_52w_high_pct": 0.30,
+    },
+    "news": {
+        "news_net_sentiment": 0.55,
+        "news_story_velocity": 0.25,
+        "news_story_count": 0.20,
+    },
+}
+
+
+def group_signals_for_config(config: dict | None) -> dict[str, dict[str, float]]:
+    """Resolve the buy-side group signal map for a config (default v1)."""
+    if (config or {}).get("signal_set") == "v2":
+        return GROUP_SIGNALS_V2
+    return GROUP_SIGNALS
 
 
 def score_group(
@@ -756,6 +837,8 @@ def score_candidates(
     cfg = config or DEFAULT_CONFIG
     lower_is_better_set = set(cfg["scoring"]["lower_is_better"])
     next_earnings_map = next_earnings_by_isin or {}
+    signal_set = cfg.get("signal_set", "v1")
+    group_signals_def = group_signals_for_config(cfg)
 
     candidate_signals: dict[str, dict[str, float | None]] = {}
     for c in candidates:
@@ -764,6 +847,7 @@ def score_candidates(
             fundamentals_by_isin.get(isin),
             price_history_by_isin.get(isin, []),
             news_signals_by_isin.get(isin),
+            signal_set=signal_set,
         )
 
     candidate_gates: dict[str, list[GateResult]] = {}
@@ -783,11 +867,12 @@ def score_candidates(
 
     eligible_signals = {isin: candidate_signals[isin] for isin in eligible_isins}
     normalized_by_group: dict[str, dict[str, dict[str, float | None]]] = {}
-    for group_name in GROUP_SIGNALS:
+    for group_name in group_signals_def:
         normalized_by_group[group_name] = score_group(
             group_name,
             eligible_signals,
             lower_is_better_set,
+            group_signals_def=group_signals_def,
         )
 
     now = datetime.now(
@@ -811,6 +896,7 @@ def score_candidates(
                 normalized_by_group,
                 has_news,
                 cfg,
+                group_signals_def=group_signals_def,
                 candidate_signals_for_isin=candidate_signals.get(isin),
             )
         else:
