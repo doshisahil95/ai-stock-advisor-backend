@@ -122,7 +122,10 @@ LEGACY_CONFIG_V3 = {
 }
 
 
-DEFAULT_CONFIG = {
+# Phase 14.2 (#101): v4 is the #100 baseline (kept as a shadow so v5 is
+# measured against the exact config it replaces). v5 adds volatility,
+# downside deviation, and max drawdown (the low-vol factor).
+LEGACY_CONFIG_V4 = {
     "signal_set": "v4",
     "weights": {
         "quality": 0.30,
@@ -153,6 +156,81 @@ DEFAULT_CONFIG = {
     },
     "top_k": 10,
     "version": "4.0.0-phase14.2",
+}
+
+
+# Phase 14.2 (#102): v5 is the #101 baseline (kept as a shadow so v6 is
+# measured against the exact config it replaces). v6 adds the volume-surge
+# signal (today's volume vs its 20-day average) to the momentum group.
+LEGACY_CONFIG_V5 = {
+    "signal_set": "v5",
+    "weights": {
+        "quality": 0.30,
+        "valuation": 0.25,
+        "momentum": 0.25,
+        "news": 0.20,
+    },
+    "gates": {
+        "max_debt_to_equity": 1.5,
+        "min_return_on_equity": 0.10,
+        "min_market_cap_inr": 10_000 * 1_00_00_000,
+        "max_high_severity_negative_news_30d": 1,
+        "earnings_proximity_days": 5,
+    },
+    "freshness": {
+        "fundamentals_max_age_days": 14,
+        "prices_max_age_days": 5,
+    },
+    "scoring": {
+        "lower_is_better": [
+            "debt_to_equity",
+            "pe_ratio",
+            "pb_ratio",
+            "pe_forward",
+            "peg_ratio",
+            "beta",
+            "volatility_annualized",
+            "downside_deviation",
+        ],
+    },
+    "top_k": 10,
+    "version": "5.0.0-phase14.2",
+}
+
+
+DEFAULT_CONFIG = {
+    "signal_set": "v6",
+    "weights": {
+        "quality": 0.30,
+        "valuation": 0.25,
+        "momentum": 0.25,
+        "news": 0.20,
+    },
+    "gates": {
+        "max_debt_to_equity": 1.5,
+        "min_return_on_equity": 0.10,
+        "min_market_cap_inr": 10_000 * 1_00_00_000,
+        "max_high_severity_negative_news_30d": 1,
+        "earnings_proximity_days": 5,
+    },
+    "freshness": {
+        "fundamentals_max_age_days": 14,
+        "prices_max_age_days": 5,
+    },
+    "scoring": {
+        "lower_is_better": [
+            "debt_to_equity",
+            "pe_ratio",
+            "pb_ratio",
+            "pe_forward",
+            "peg_ratio",
+            "beta",
+            "volatility_annualized",
+            "downside_deviation",
+        ],
+    },
+    "top_k": 10,
+    "version": "6.0.0-phase14.2",
 }
 
 
@@ -418,6 +496,56 @@ def gates_summary(gates: list[GateResult]) -> tuple[int, int, int, bool]:
     return passed, failed, skipped, eligible
 
 
+def _price_risk_metrics(
+    price_history: list[dict], lookback: int = 63
+) -> dict[str, float | None]:
+    """Annualized volatility, downside deviation, and max drawdown (#101).
+
+    Computed from the already-loaded price history (newest first). All three
+    are lower-is-better except `max_drawdown_pct`, which is negative (a value
+    closer to 0 means a shallower drawdown).
+    """
+    out: dict[str, float | None] = {
+        "volatility_annualized": None,
+        "downside_deviation": None,
+        "max_drawdown_pct": None,
+    }
+    closes: list[float] = []
+    for row in price_history[: lookback + 1]:
+        c = _flt(row.get("close"))
+        if c is not None and c > 0:
+            closes.append(c)
+    if len(closes) < 3:
+        return out
+
+    daily_returns = [
+        closes[i] / closes[i + 1] - 1.0
+        for i in range(len(closes) - 1)
+        if closes[i + 1] > 0
+    ]
+    if len(daily_returns) >= 2:
+        vol = statistics.stdev(daily_returns) * (252 ** 0.5)
+        out["volatility_annualized"] = round(vol, 6)
+        negatives = [r for r in daily_returns if r < 0]
+        if len(negatives) >= 2:
+            downside = statistics.stdev(negatives) * (252 ** 0.5)
+            out["downside_deviation"] = round(downside, 6)
+
+    # Max drawdown is path-dependent. The history is newest-first, so walk it
+    # oldest-to-newest to measure a true peak-to-trough decline.
+    peak = closes[-1]
+    max_dd = 0.0
+    for c in reversed(closes):
+        if c > peak:
+            peak = c
+        if peak > 0:
+            dd = (c / peak - 1.0) * 100
+            if dd < max_dd:
+                max_dd = dd
+    out["max_drawdown_pct"] = round(max_dd, 4)
+    return out
+
+
 def _risk_adjusted_momentum(
     return_3m_pct: float | None,
     price_history: list[dict],
@@ -472,9 +600,11 @@ def extract_signals(
     """
     signals: dict[str, float | None] = {}
     v2_fields = ("pe_forward", "peg_ratio", "profit_margin", "beta")
-    is_v2 = signal_set in ("v2", "v3", "v4")
-    is_v3 = signal_set in ("v3", "v4")
-    is_v4 = signal_set == "v4"
+    is_v2 = signal_set in ("v2", "v3", "v4", "v5", "v6")
+    is_v3 = signal_set in ("v3", "v4", "v5", "v6")
+    is_v4 = signal_set in ("v4", "v5", "v6")
+    is_v5 = signal_set in ("v5", "v6")
+    is_v6 = signal_set == "v6"
 
     if fundamentals:
         signals["return_on_equity"] = _flt(fundamentals.get("return_on_equity"))
@@ -560,6 +690,26 @@ def extract_signals(
         signals["risk_adjusted_momentum"] = _risk_adjusted_momentum(
             signals.get("return_3m"), price_history, lookback=63
         )
+
+    if is_v5:
+        risk = _price_risk_metrics(price_history, lookback=63)
+        signals["volatility_annualized"] = risk["volatility_annualized"]
+        signals["downside_deviation"] = risk["downside_deviation"]
+        signals["max_drawdown_pct"] = risk["max_drawdown_pct"]
+
+    if is_v6:
+        volumes: list[float] = []
+        for row in price_history[:21]:
+            v = _flt(row.get("volume"))
+            if v is not None and v >= 0:
+                volumes.append(v)
+        if len(volumes) >= 21 and sum(volumes[1:]) > 0:
+            avg20 = sum(volumes[1:21]) / 20.0
+            signals["volume_surge"] = (
+                volumes[0] / avg20 if avg20 > 0 else None
+            )
+        else:
+            signals["volume_surge"] = None
 
     if news_signals and news_signals.get("has_news"):
         # #80 M3: use .get() not bracket access — a legacy/partial news dict
@@ -703,9 +853,88 @@ GROUP_SIGNALS_V4 = {
 }
 
 
+# Phase 14.2 (#101): v5 = v4 + volatility / downside deviation / max drawdown
+# (the low-vol factor) in the quality group.
+GROUP_SIGNALS_V5 = {
+    "quality": {
+        "return_on_equity": 0.25,
+        "return_on_assets": 0.12,
+        "operating_margin": 0.12,
+        "debt_to_equity": 0.12,
+        "profit_margin": 0.12,
+        "beta": 0.07,
+        "volatility_annualized": 0.07,
+        "downside_deviation": 0.07,
+        "max_drawdown_pct": 0.06,
+    },
+    "valuation": {
+        "pe_ratio": 0.40,
+        "pb_ratio": 0.20,
+        "earnings_growth_yoy": 0.15,
+        "pe_forward": 0.15,
+        "peg_ratio": 0.10,
+    },
+    "momentum": {
+        "return_3m": 0.15,
+        "return_6m": 0.20,
+        "dist_from_52w_high_pct": 0.20,
+        "relative_strength_3m": 0.15,
+        "relative_strength_6m": 0.15,
+        "risk_adjusted_momentum": 0.15,
+    },
+    "news": {
+        "news_net_sentiment": 0.55,
+        "news_story_velocity": 0.25,
+        "news_story_count": 0.20,
+    },
+}
+
+
+# Phase 14.2 (#102): v6 = v5 + the volume-surge signal (today's volume vs its
+# 20-day average) as a small momentum tilt.
+GROUP_SIGNALS_V6 = {
+    "quality": {
+        "return_on_equity": 0.25,
+        "return_on_assets": 0.12,
+        "operating_margin": 0.12,
+        "debt_to_equity": 0.12,
+        "profit_margin": 0.12,
+        "beta": 0.07,
+        "volatility_annualized": 0.07,
+        "downside_deviation": 0.07,
+        "max_drawdown_pct": 0.06,
+    },
+    "valuation": {
+        "pe_ratio": 0.40,
+        "pb_ratio": 0.20,
+        "earnings_growth_yoy": 0.15,
+        "pe_forward": 0.15,
+        "peg_ratio": 0.10,
+    },
+    "momentum": {
+        "return_3m": 0.12,
+        "return_6m": 0.18,
+        "dist_from_52w_high_pct": 0.18,
+        "relative_strength_3m": 0.14,
+        "relative_strength_6m": 0.14,
+        "risk_adjusted_momentum": 0.14,
+        "volume_surge": 0.10,
+    },
+    "news": {
+        "news_net_sentiment": 0.55,
+        "news_story_velocity": 0.25,
+        "news_story_count": 0.20,
+    },
+}
+
+
 def group_signals_for_config(config: dict | None) -> dict[str, dict[str, float]]:
     """Resolve the buy-side group signal map for a config (default v1)."""
     signal_set = (config or {}).get("signal_set")
+    if signal_set == "v6":
+        return GROUP_SIGNALS_V6
+    if signal_set == "v5":
+        return GROUP_SIGNALS_V5
     if signal_set == "v4":
         return GROUP_SIGNALS_V4
     if signal_set == "v3":

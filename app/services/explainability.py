@@ -163,6 +163,34 @@ SIGNAL_META: dict[str, dict[str, str]] = {
         "formatter_kind": "ratio",
         "fundamentals_field": None,
     },
+    "volume_surge": {
+        "display_name": "Volume Surge",
+        "short_description": "Latest session volume divided by the 20-day average volume.",
+        "what_higher_means": "Higher means unusual trading interest (possible institutional activity); very high can also be churn.",
+        "formatter_kind": "ratio",
+        "fundamentals_field": None,
+    },
+    "volatility_annualized": {
+        "display_name": "Annualized Volatility",
+        "short_description": "Standard deviation of daily returns, annualized (252 trading days).",
+        "what_higher_means": "Lower means steadier price action; the low-volatility factor tends to persist.",
+        "formatter_kind": "percent_decimal",
+        "fundamentals_field": None,
+    },
+    "downside_deviation": {
+        "display_name": "Downside Deviation",
+        "short_description": "Volatility of negative daily returns only, annualized.",
+        "what_higher_means": "Lower means smaller and calmer losing days.",
+        "formatter_kind": "percent_decimal",
+        "fundamentals_field": None,
+    },
+    "max_drawdown_pct": {
+        "display_name": "Max Drawdown",
+        "short_description": "Largest peak-to-trough fall over the lookback window.",
+        "what_higher_means": "Closer to 0 means a shallower historical drawdown (less pain).",
+        "formatter_kind": "percent_already",
+        "fundamentals_field": None,
+    },
     # News signals — raw values are persisted in sig["raw_value"] post-A3+A4
     # (Chat 5 commit 2). Rendered via the per-signal formatter_kind below.
     "news_net_sentiment": {
@@ -504,6 +532,9 @@ _GROUP_TO_SIGNALS: dict[str, set[str]] = {
         "debt_to_equity",
         "profit_margin",
         "beta",
+        "volatility_annualized",
+        "downside_deviation",
+        "max_drawdown_pct",
     },
     "valuation": {
         "pe_ratio",
@@ -519,6 +550,7 @@ _GROUP_TO_SIGNALS: dict[str, set[str]] = {
         "relative_strength_3m",
         "relative_strength_6m",
         "risk_adjusted_momentum",
+        "volume_surge",
     },
     "news": {
         "news_net_sentiment",

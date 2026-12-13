@@ -1,9 +1,10 @@
 """Hermetic tests for Phase 14.2 (#98/#99) config-driven signal sets.
 
-v1 (LEGACY_CONFIG_V1) is the pre-#98 baseline; v2 adds the unused
-fundamentals; v3 adds relative strength vs NIFTY; v4 (DEFAULT_CONFIG) adds
-risk-adjusted momentum. The harness scores champion + shadows on the same
-snapshot, so the signal-set switch must be config-driven.
+v1 (LEGACY_CONFIG_V1) is the pre-#98 baseline; v2 adds unused fundamentals;
+v3 adds relative strength; v4 adds risk-adjusted momentum; v5 adds volatility
+/ drawdown factors; v6 (DEFAULT_CONFIG) adds volume surge. The harness scores
+champion + shadows on the same snapshot, so the signal-set switch must be
+config-driven.
 """
 
 from __future__ import annotations
@@ -17,9 +18,12 @@ from app.services.scoring_service import (
     GROUP_SIGNALS_V2,
     GROUP_SIGNALS_V3,
     GROUP_SIGNALS_V4,
+    GROUP_SIGNALS_V5,
+    GROUP_SIGNALS_V6,
     LEGACY_CONFIG_V1,
     LEGACY_CONFIG_V2,
-    LEGACY_CONFIG_V3,
+    LEGACY_CONFIG_V5,
+    _price_risk_metrics,
     _risk_adjusted_momentum,
     extract_signals,
     group_signals_for_config,
@@ -43,13 +47,13 @@ FUNDAMENTALS = {
 }
 
 
-def test_v4_config_is_live_and_baselines_are_legacy():
-    assert DEFAULT_CONFIG["signal_set"] == "v4"
-    assert LEGACY_CONFIG_V3["signal_set"] == "v3"
+def test_v6_config_is_live_and_baselines_are_legacy():
+    assert DEFAULT_CONFIG["signal_set"] == "v6"
+    assert LEGACY_CONFIG_V5["signal_set"] == "v5"
     assert LEGACY_CONFIG_V2["signal_set"] == "v2"
     assert "signal_set" not in LEGACY_CONFIG_V1
-    assert group_signals_for_config(DEFAULT_CONFIG) is GROUP_SIGNALS_V4
-    assert group_signals_for_config(LEGACY_CONFIG_V3) is GROUP_SIGNALS_V3
+    assert group_signals_for_config(DEFAULT_CONFIG) is GROUP_SIGNALS_V6
+    assert group_signals_for_config(LEGACY_CONFIG_V5) is GROUP_SIGNALS_V5
     assert group_signals_for_config(LEGACY_CONFIG_V2) is GROUP_SIGNALS_V2
     assert group_signals_for_config(LEGACY_CONFIG_V1) is GROUP_SIGNALS
 
@@ -111,6 +115,10 @@ def test_v3_scoring_uses_new_signals():
         "relative_strength_3m",
         "relative_strength_6m",
         "risk_adjusted_momentum",
+        "volatility_annualized",
+        "downside_deviation",
+        "max_drawdown_pct",
+        "volume_surge",
     } <= names
 
 
@@ -174,3 +182,53 @@ def test_risk_adjusted_momentum_prefers_smoother_trend():
 def test_risk_adjusted_momentum_none_without_enough_history():
     assert _risk_adjusted_momentum(10.0, [{"close": 100}]) is None
     assert _risk_adjusted_momentum(None, [{"close": 100}] * 64) is None
+
+
+def test_v5_groups_include_risk_factors():
+    assert {"volatility_annualized", "downside_deviation", "max_drawdown_pct"} <= set(
+        GROUP_SIGNALS_V5["quality"]
+    )
+
+
+def test_price_risk_metrics_shape_and_signs():
+    # A monotone rise: no drawdown, downside deviation undefined (no negative
+    # days), volatility > 0.
+    rising = [{"close": 100 + i} for i in range(64, 0, -1)]
+    m = _price_risk_metrics(rising)
+    assert m["max_drawdown_pct"] == 0.0
+    assert m["downside_deviation"] is None
+    assert m["volatility_annualized"] is not None
+
+    # Newest-first: started at 50 (newest), was 100 before -> a 50% drawdown.
+    drop = [{"close": 50}] * 34 + [{"close": 100}] * 30
+    m2 = _price_risk_metrics(drop)
+    assert m2["max_drawdown_pct"] is not None
+    assert m2["max_drawdown_pct"] < 0
+
+
+def test_price_risk_metrics_none_without_history():
+    assert _price_risk_metrics([]) == {
+        "volatility_annualized": None,
+        "downside_deviation": None,
+        "max_drawdown_pct": None,
+    }
+
+
+def test_v6_groups_include_volume_surge():
+    assert "volume_surge" in GROUP_SIGNALS_V6["momentum"]
+
+
+def test_volume_surge_uses_20d_average():
+    # Newest-first: today 200 vs prior 20 sessions averaging 100 -> 2.0x.
+    history = [{"close": 100, "volume": 200}] + [
+        {"close": 100, "volume": 100} for _ in range(20)
+    ]
+    sig = extract_signals(FUNDAMENTALS, history, None, signal_set="v6")
+    assert sig["volume_surge"] == 2.0
+
+
+def test_volume_surge_none_without_enough_history():
+    sig = extract_signals(
+        FUNDAMENTALS, [{"close": 100, "volume": 5}] * 10, None, signal_set="v6"
+    )
+    assert sig["volume_surge"] is None
