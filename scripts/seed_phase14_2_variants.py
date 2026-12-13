@@ -1,9 +1,9 @@
 """Seed the Phase 14.2 champion + shadow-baseline variants.
 
-Class B (ship-and-monitor): the live config is DEFAULT_CONFIG (v3, adds
-relative strength on top of the #98 fundamentals). The pre-#98 config (v1) and
-the #98 config (v2) are kept as SHADOW variants so the harness measures each
-change against the exact config it replaces on the same universe/day.
+Class B (ship-and-monitor): the live config is DEFAULT_CONFIG (v4, adds
+risk-adjusted momentum on top of v3). The prior configs (v1/v2/v3) are kept as
+SHADOW variants so the harness measures each change against the exact config
+it replaces on the same universe/day.
 
 Idempotent (upsert by `_id`). Run as a MODULE from the repo root:
     PYTHONPATH=. uv run python -m scripts.seed_phase14_2_variants --dry-run
@@ -30,20 +30,34 @@ def _variants() -> list[dict]:
         DEFAULT_CONFIG,
         LEGACY_CONFIG_V1,
         LEGACY_CONFIG_V2,
+        LEGACY_CONFIG_V3,
     )
 
     now = utcnow()
     return [
         {
             "_id": "champion",
-            "label": "Live champion (v3: v2 + relative strength vs NIFTY)",
-            "description": "Phase 14.2 #99 live config. v2 is the shadow baseline.",
+            "label": "Live champion (v4: v3 + risk-adjusted momentum)",
+            "description": "Phase 14.2 #100 live config. v3 is the shadow baseline.",
             "direction": "buy",
             "config": DEFAULT_CONFIG,
             "feature_flags": {},
             "status": "champion",
-            "hypothesis": "Relative strength vs the equal-weighted NIFTY 100 improves momentum ranking.",
-            "expected_effect": "Names that beat the market on 3m/6m get a momentum boost.",
+            "hypothesis": "Penalizing high-volatility movers improves momentum ranking.",
+            "expected_effect": "Smoother trends outrank lottery-ticket movers.",
+            "created_at": now,
+            "updated_at": now,
+        },
+        {
+            "_id": "v3-baseline",
+            "label": "#99 baseline (v3: +relative strength)",
+            "description": "The champion after #99. Shadow so risk-adjusted momentum must prove itself.",
+            "direction": "buy",
+            "config": LEGACY_CONFIG_V3,
+            "feature_flags": {},
+            "status": "shadow",
+            "hypothesis": "Risk-adjusted momentum improves on the v3 signal set.",
+            "expected_effect": "If v4 does not beat this, the new signal gets dropped.",
             "created_at": now,
             "updated_at": now,
         },

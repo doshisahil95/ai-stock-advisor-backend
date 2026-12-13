@@ -1,8 +1,8 @@
 """Hermetic tests for Phase 14.2 (#98/#99) config-driven signal sets.
 
 v1 (LEGACY_CONFIG_V1) is the pre-#98 baseline; v2 adds the unused
-fundamentals; v3 (DEFAULT_CONFIG) adds relative strength vs the
-equal-weighted NIFTY 100. The harness scores champion + shadows on the same
+fundamentals; v3 adds relative strength vs NIFTY; v4 (DEFAULT_CONFIG) adds
+risk-adjusted momentum. The harness scores champion + shadows on the same
 snapshot, so the signal-set switch must be config-driven.
 """
 
@@ -16,8 +16,11 @@ from app.services.scoring_service import (
     GROUP_SIGNALS,
     GROUP_SIGNALS_V2,
     GROUP_SIGNALS_V3,
+    GROUP_SIGNALS_V4,
     LEGACY_CONFIG_V1,
     LEGACY_CONFIG_V2,
+    LEGACY_CONFIG_V3,
+    _risk_adjusted_momentum,
     extract_signals,
     group_signals_for_config,
     score_candidates,
@@ -40,11 +43,13 @@ FUNDAMENTALS = {
 }
 
 
-def test_v3_config_is_live_and_baselines_are_legacy():
-    assert DEFAULT_CONFIG["signal_set"] == "v3"
+def test_v4_config_is_live_and_baselines_are_legacy():
+    assert DEFAULT_CONFIG["signal_set"] == "v4"
+    assert LEGACY_CONFIG_V3["signal_set"] == "v3"
     assert LEGACY_CONFIG_V2["signal_set"] == "v2"
     assert "signal_set" not in LEGACY_CONFIG_V1
-    assert group_signals_for_config(DEFAULT_CONFIG) is GROUP_SIGNALS_V3
+    assert group_signals_for_config(DEFAULT_CONFIG) is GROUP_SIGNALS_V4
+    assert group_signals_for_config(LEGACY_CONFIG_V3) is GROUP_SIGNALS_V3
     assert group_signals_for_config(LEGACY_CONFIG_V2) is GROUP_SIGNALS_V2
     assert group_signals_for_config(LEGACY_CONFIG_V1) is GROUP_SIGNALS
 
@@ -105,6 +110,7 @@ def test_v3_scoring_uses_new_signals():
         "beta",
         "relative_strength_3m",
         "relative_strength_6m",
+        "risk_adjusted_momentum",
     } <= names
 
 
@@ -146,3 +152,25 @@ def test_v3_groups_include_relative_strength():
         "relative_strength_3m",
         "relative_strength_6m",
     }
+
+
+def test_v4_groups_include_risk_adjusted_momentum():
+    assert "risk_adjusted_momentum" in GROUP_SIGNALS_V4["momentum"]
+
+
+def test_risk_adjusted_momentum_prefers_smoother_trend():
+    # Same 3m return, but one series is a straight line (zero-ish vol) and the
+    # other oscillates -> the smoother one scores higher.
+    smooth = [{"close": 100 + i} for i in range(64, 0, -1)]
+    choppy = [
+        {"close": 100 + i + (10 if i % 2 else -10)} for i in range(64, 0, -1)
+    ]
+    smooth_score = _risk_adjusted_momentum(29.0, smooth)
+    choppy_score = _risk_adjusted_momentum(29.0, choppy)
+    assert smooth_score is not None and choppy_score is not None
+    assert smooth_score > choppy_score
+
+
+def test_risk_adjusted_momentum_none_without_enough_history():
+    assert _risk_adjusted_momentum(10.0, [{"close": 100}]) is None
+    assert _risk_adjusted_momentum(None, [{"close": 100}] * 64) is None

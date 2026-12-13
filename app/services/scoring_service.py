@@ -85,7 +85,10 @@ LEGACY_CONFIG_V2 = {
 }
 
 
-DEFAULT_CONFIG = {
+# Phase 14.2 (#100): v3 is the #99 baseline (kept as a shadow so v4 is
+# measured against the exact config it replaces). v4 adds risk-adjusted
+# momentum (3m return / annualized volatility) to the momentum group.
+LEGACY_CONFIG_V3 = {
     "signal_set": "v3",
     "weights": {
         "quality": 0.30,
@@ -116,6 +119,40 @@ DEFAULT_CONFIG = {
     },
     "top_k": 10,
     "version": "3.0.0-phase14.2",
+}
+
+
+DEFAULT_CONFIG = {
+    "signal_set": "v4",
+    "weights": {
+        "quality": 0.30,
+        "valuation": 0.25,
+        "momentum": 0.25,
+        "news": 0.20,
+    },
+    "gates": {
+        "max_debt_to_equity": 1.5,
+        "min_return_on_equity": 0.10,
+        "min_market_cap_inr": 10_000 * 1_00_00_000,
+        "max_high_severity_negative_news_30d": 1,
+        "earnings_proximity_days": 5,
+    },
+    "freshness": {
+        "fundamentals_max_age_days": 14,
+        "prices_max_age_days": 5,
+    },
+    "scoring": {
+        "lower_is_better": [
+            "debt_to_equity",
+            "pe_ratio",
+            "pb_ratio",
+            "pe_forward",
+            "peg_ratio",
+            "beta",
+        ],
+    },
+    "top_k": 10,
+    "version": "4.0.0-phase14.2",
 }
 
 
@@ -381,6 +418,44 @@ def gates_summary(gates: list[GateResult]) -> tuple[int, int, int, bool]:
     return passed, failed, skipped, eligible
 
 
+def _risk_adjusted_momentum(
+    return_3m_pct: float | None,
+    price_history: list[dict],
+    lookback: int = 63,
+) -> float | None:
+    """3-month return ÷ annualized volatility of daily returns (#100).
+
+    Penalizes lottery-ticket movers: a lower-volatility stock with the same
+    3m return scores higher. Pure function of the already-loaded price history
+    (no extra reads). Returns None when there is too little history or the
+    volatility is zero/undefined.
+    """
+    if return_3m_pct is None or len(price_history) <= lookback:
+        return None
+    closes: list[float] = []
+    for row in price_history[: lookback + 1]:
+        c = _flt(row.get("close"))
+        if c is not None and c > 0:
+            closes.append(c)
+    if len(closes) < lookback:
+        return None
+    daily_returns = [
+        closes[i] / closes[i + 1] - 1.0
+        for i in range(len(closes) - 1)
+        if closes[i + 1] > 0
+    ]
+    if len(daily_returns) < 2:
+        return None
+    try:
+        daily_vol = statistics.stdev(daily_returns)
+    except statistics.StatisticsError:
+        return None
+    annualized_vol = daily_vol * (252 ** 0.5)
+    if annualized_vol <= 0:
+        return None
+    return round((return_3m_pct / 100.0) / annualized_vol, 4)
+
+
 def extract_signals(
     fundamentals: dict | None,
     price_history: list[dict],
@@ -397,8 +472,9 @@ def extract_signals(
     """
     signals: dict[str, float | None] = {}
     v2_fields = ("pe_forward", "peg_ratio", "profit_margin", "beta")
-    is_v2 = signal_set in ("v2", "v3")
-    is_v3 = signal_set == "v3"
+    is_v2 = signal_set in ("v2", "v3", "v4")
+    is_v3 = signal_set in ("v3", "v4")
+    is_v4 = signal_set == "v4"
 
     if fundamentals:
         signals["return_on_equity"] = _flt(fundamentals.get("return_on_equity"))
@@ -478,6 +554,11 @@ def extract_signals(
         )
         signals["relative_strength_6m"] = (
             rs_6m - bench_6m if rs_6m is not None and bench_6m is not None else None
+        )
+
+    if is_v4:
+        signals["risk_adjusted_momentum"] = _risk_adjusted_momentum(
+            signals.get("return_3m"), price_history, lookback=63
         )
 
     if news_signals and news_signals.get("has_news"):
@@ -588,9 +669,45 @@ GROUP_SIGNALS_V3 = {
 }
 
 
+# Phase 14.2 (#100): v4 = v3 + risk-adjusted momentum (3m return / annualized
+# volatility). Momentum gets a small tilt.
+GROUP_SIGNALS_V4 = {
+    "quality": {
+        "return_on_equity": 0.30,
+        "return_on_assets": 0.15,
+        "operating_margin": 0.15,
+        "debt_to_equity": 0.15,
+        "profit_margin": 0.15,
+        "beta": 0.10,
+    },
+    "valuation": {
+        "pe_ratio": 0.40,
+        "pb_ratio": 0.20,
+        "earnings_growth_yoy": 0.15,
+        "pe_forward": 0.15,
+        "peg_ratio": 0.10,
+    },
+    "momentum": {
+        "return_3m": 0.15,
+        "return_6m": 0.20,
+        "dist_from_52w_high_pct": 0.20,
+        "relative_strength_3m": 0.15,
+        "relative_strength_6m": 0.15,
+        "risk_adjusted_momentum": 0.15,
+    },
+    "news": {
+        "news_net_sentiment": 0.55,
+        "news_story_velocity": 0.25,
+        "news_story_count": 0.20,
+    },
+}
+
+
 def group_signals_for_config(config: dict | None) -> dict[str, dict[str, float]]:
     """Resolve the buy-side group signal map for a config (default v1)."""
     signal_set = (config or {}).get("signal_set")
+    if signal_set == "v4":
+        return GROUP_SIGNALS_V4
     if signal_set == "v3":
         return GROUP_SIGNALS_V3
     if signal_set == "v2":

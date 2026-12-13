@@ -156,6 +156,13 @@ SIGNAL_META: dict[str, dict[str, str]] = {
         "formatter_kind": "percent_already",
         "fundamentals_field": None,
     },
+    "risk_adjusted_momentum": {
+        "display_name": "Risk-Adjusted Momentum",
+        "short_description": "3-month return divided by annualized price volatility (a simple return/vol ratio).",
+        "what_higher_means": "Higher means smoother, more consistent gains; penalizes lottery-ticket movers.",
+        "formatter_kind": "ratio",
+        "fundamentals_field": None,
+    },
     # News signals — raw values are persisted in sig["raw_value"] post-A3+A4
     # (Chat 5 commit 2). Rendered via the per-signal formatter_kind below.
     "news_net_sentiment": {
@@ -511,6 +518,7 @@ _GROUP_TO_SIGNALS: dict[str, set[str]] = {
         "dist_from_52w_high_pct",
         "relative_strength_3m",
         "relative_strength_6m",
+        "risk_adjusted_momentum",
     },
     "news": {
         "news_net_sentiment",
