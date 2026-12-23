@@ -1000,6 +1000,9 @@ def _build_user_action(
     """
     if not ms_doc:
         return None
+    # Watchlisting is not a buy/sell decision; it must never collapse a card.
+    if ms_doc.get("status") == "watchlist":
+        return None
 
     by_dir = ms_doc.get("feedback_by_direction") or {}
     at_by_dir = ms_doc.get("feedback_at_by_direction") or {}

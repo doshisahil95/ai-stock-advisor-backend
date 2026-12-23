@@ -77,3 +77,13 @@ def test_per_direction_maps_drive_badge_for_each_side():
     sell = _build_user_action(doc, RUN_START, direction="sell")
     assert buy == {"action": "rejected", "at": AFTER.isoformat(), "note": "buy no"}
     assert sell == {"action": "acted", "at": AFTER.isoformat(), "note": "sell trim"}
+
+
+def test_watchlist_status_never_shows_feedback_badge():
+    doc = {
+        "status": "watchlist",
+        "feedback_by_direction": {"buy": "rejected"},
+        "feedback_at_by_direction": {"buy": AFTER},
+        "feedback_note_by_direction": {"buy": "stale"},
+    }
+    assert _build_user_action(doc, RUN_START, direction="buy") is None
