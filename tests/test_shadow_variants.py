@@ -1,7 +1,7 @@
 """Hermetic tests for the Phase 14.1 (#91) shadow-variant runner.
 
 Covers: registry loading (status/direction/limit), shadow run persistence
-(is_shadow + variant, no outcomes), and the read-surface shadow exclusion.
+(is_shadow + variant and tagged outcomes), and read-surface shadow exclusion.
 No Atlas, no network, no LLM.
 """
 

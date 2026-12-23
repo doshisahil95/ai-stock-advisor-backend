@@ -101,8 +101,8 @@ def main() -> int:
         "--no-notify",
         action="store_true",
         help=(
-            "Skip outcome creation + email/ntfy digest. Use for manual reruns. "
-            "Scheduled cron uses default (notify=True)."
+            "Skip ALL outcome writes (champion and shadow) + email/ntfy "
+            "digest. Use for manual reruns. Scheduled cron uses notify=True."
         ),
     )
     parser.add_argument(
@@ -210,7 +210,7 @@ def main() -> int:
         )
         try:
             buy_shadows = run_shadows_for_direction(
-                "buy", buy_snapshot, run_type="scheduled"
+                "buy", buy_snapshot, run_type="scheduled", create_outcomes=notify
             )
         except Exception:
             log.exception("buy shadow-variant step failed")
@@ -235,7 +235,7 @@ def main() -> int:
         )
         try:
             sell_shadows = run_shadows_for_direction(
-                "sell", sell_snapshot, run_type="scheduled"
+                "sell", sell_snapshot, run_type="scheduled", create_outcomes=notify
             )
         except Exception:
             log.exception("sell shadow-variant step failed")

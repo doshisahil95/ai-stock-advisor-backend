@@ -80,11 +80,13 @@ def list_variants(direction: str | None = None) -> list[dict]:
 
 
 def promote_variant(slug: str) -> dict:
-    """Make a shadow variant the live champion (user-only trust action).
+    """Promote a GATE-CLEARED shadow to live champion (user-only trust action).
 
-    Demotes the current champion for the same direction to "retired", sets the
-    target to "champion". Promotion is NEVER automatic — this is the only path.
-    The live engine picks up the new config on the next run.
+    Requires the latest evaluation for the exact (variant, direction) to have
+    decision == "promote". No evaluation, a stale non-promote decision, or a
+    retired/missing variant returns conflict. Demotes the current champion for
+    the same direction to "retired" and sets the target to "champion". The
+    evaluator NEVER calls this path — promotion is never automatic.
     """
     variant = Collections.scoring_variants().find_one({"_id": slug})
     if not variant:
@@ -94,8 +96,18 @@ def promote_variant(slug: str) -> dict:
         raise VariantConflict("variant is already the champion")
     if status == "retired":
         raise VariantConflict("cannot promote a retired variant")
+    if status != "shadow":
+        raise VariantConflict("only a shadow variant can be promoted")
 
     direction = variant.get("direction", "buy")
+    latest = _latest_evaluation(slug, direction)
+    decision = (latest or {}).get("decision")
+    if decision != "promote":
+        raise VariantConflict(
+            "variant has not cleared the promotion gate "
+            f"(latest decision={decision or 'none'})"
+        )
+
     now = utcnow()
     # At most one champion per direction (registry invariant).
     Collections.scoring_variants().update_one(

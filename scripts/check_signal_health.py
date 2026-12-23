@@ -108,13 +108,19 @@ def evaluate_direction(
             f"(present {st.get('present')}/{st.get('n')}, spread {st.get('spread')})"
         )
 
-    # 2. Gates that never fired across the recent window.
+    # 2. Gates that never fired across the recent window. Count only runs
+    # where the gate was EVALUABLE (passed or failed). An all-skipped gate has
+    # no information and must not be reported as dead just because it could
+    # not be evaluated.
     runs = recent_champion_runs(direction, window)
     gate_runs_seen: dict[str, int] = {}
     gate_fired: dict[str, bool] = {}
     for r in runs:
         gh = (r.get("signal_health") or {}).get("gates", {})
         for gname, gc in gh.items():
+            evaluable = int(gc.get("passed", 0)) + int(gc.get("failed", 0))
+            if evaluable <= 0:
+                continue
             gate_runs_seen[gname] = gate_runs_seen.get(gname, 0) + 1
             if gc.get("fired"):
                 gate_fired[gname] = True
@@ -123,7 +129,7 @@ def evaluate_direction(
             result["dead_gates"].append(gname)
             result["anomalies"].append(
                 f"[{direction}] gate {gname} never fired across "
-                f"{gate_runs_seen[gname]} run(s)"
+                f"{gate_runs_seen[gname]} evaluable run(s)"
             )
 
     if result["anomalies"]:
@@ -149,53 +155,37 @@ def main() -> int:
         default=WINDOW_RUNS,
         help="Recent champion runs to scan for never-fired gates.",
     )
-    parser.add_argument("--dry-run", action="store_true", help="Write nothing / notify nobody.")
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Accepted for compatibility; this manual diagnostic never writes.",
+    )
     args = parser.parse_args()
 
-    from app.services.cron_heartbeat_service import cron_run
-
     directions = ("buy", "sell") if args.direction == "both" else (args.direction,)
-    with cron_run("check_signal_health") as hb:
-        results = [evaluate_direction(d, window=args.window) for d in directions]
-        anomalies = [a for r in results for a in r["anomalies"]]
+    results = [evaluate_direction(d, window=args.window) for d in directions]
+    anomalies = [a for r in results for a in r["anomalies"]]
 
-        hb.metadata.update(
-            {
-                "directions": {
-                    r["direction"]: {
-                        "status": r["status"],
-                        "inert_signals": r["inert_signals"],
-                        "dead_gates": r["dead_gates"],
-                    }
-                    for r in results
-                },
-                "anomaly_count": len(anomalies),
-                "anomalies": anomalies,
-                "dry_run": args.dry_run,
-            }
+    print("=" * 70)
+    print(" Signal health (manual diagnostic)")
+    print("=" * 70)
+    for r in results:
+        print(
+            f"  [{r['direction']}] status={r['status']} "
+            f"inert={r['inert_signals']} dead_gates={r['dead_gates']}"
         )
+    print()
 
-        print("=" * 70)
-        print(" Signal health (liveness monitor)")
-        print("=" * 70)
-        for r in results:
-            print(
-                f"  [{r['direction']}] status={r['status']} "
-                f"inert={r['inert_signals']} dead_gates={r['dead_gates']}"
-            )
-        print()
+    if not anomalies:
+        print("✓ No inert signals or never-fired gates.")
+        return 0
 
-        if not anomalies:
-            print("✓ No inert signals or never-fired gates.")
-            return 0
+    print(f"⚠ {len(anomalies)} issue(s):")
+    for a in anomalies:
+        print(f"  - {a}")
 
-        print(f"⚠ {len(anomalies)} issue(s):")
-        for a in anomalies:
-            print(f"  - {a}")
-
-        # No notification here: the daily F4 cron_health_check folds these
-        # anomalies into its single daily email (Sunday only). This script is a
-        # manual diagnostic.
+    # No notification or heartbeat here: the daily F4 cron_health_check folds
+    # anomalies into its single daily email (Sunday only). This is manual-only.
     return 0
 
 

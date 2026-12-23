@@ -1115,19 +1115,17 @@ def composite_for_candidate(
 # Signals that are LEGITIMATELY binary (0 / 100) — a flat value across the
 # universe is normal, not inert. (is_ltcg_eligible: all holdings > 365d.)
 _BINARY_SIGNALS = frozenset({"is_ltcg_eligible"})
-# Event-driven news signals are EXEMPT from the zero-spread inert rule: a
-# flat news cadence/count/sentiment is a legitimate quiet week, not a dead
-# feed (they can be 0, 1, or 2 depending on whether any story landed in the
-# recent/older windows). The dead-news bug is still caught by `all_missing`
-# (has_news=False for everyone -> raw values absent -> inert).
-_NO_SPREAD_CHECK_SIGNALS = frozenset(
-    {
-        "news_net_sentiment",
-        "news_story_velocity",
-        "news_story_count",
-        "high_severity_negative_count",
-    }
-)
+# Event-driven news signals have legitimate NEUTRAL flat values (a quiet week
+# can be velocity=1.0, counts=0, sentiment=0). A flat value at one of these
+# baselines is healthy; any other constant value is suspicious and remains
+# subject to the zero-spread rule. The historical dead-news bug is still caught
+# by `all_missing` (has_news=False for everyone -> raw values absent -> inert).
+_NEUTRAL_FLAT_VALUE = {
+    "news_story_velocity": 1.0,
+    "news_story_count": 0.0,
+    "high_severity_negative_count": 0.0,
+    "news_net_sentiment": 0.0,
+}
 # Optional signals: absent for everyone is expected (e.g. a holding with no
 # target_price set), not a liveness failure.
 _OPTIONAL_SIGNALS = frozenset({"target_price_proximity"})
@@ -1225,12 +1223,18 @@ def compute_signal_health(candidates: list[CandidateScore]) -> dict:
                 stats["inert_reason"] = "all_missing"
         elif (
             name not in _BINARY_SIGNALS
-            and name not in _NO_SPREAD_CHECK_SIGNALS
             and present >= _MIN_SPREAD_SAMPLES
             and stats["flat"]
         ):
-            stats["inert"] = True
-            stats["inert_reason"] = "zero_spread"
+            neutral = _NEUTRAL_FLAT_VALUE.get(name)
+            is_neutral = (
+                neutral is not None
+                and stats["mean"] is not None
+                and abs(stats["mean"] - neutral) < 1e-9
+            )
+            if not is_neutral:
+                stats["inert"] = True
+                stats["inert_reason"] = "zero_spread"
         if stats["inert"]:
             inert_signals.append(name)
         signals[name] = stats

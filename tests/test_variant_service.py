@@ -88,12 +88,26 @@ def test_engine_lab_summary_groups_and_recommends(fake_db):
 def test_promote_flips_and_demotes_old_champion(fake_db):
     _variant(fake_db, "old", status="champion")
     _variant(fake_db, "new", status="shadow")
+    fake_db["variant_evaluations"].seed(
+        {"variant": "new", "direction": "buy", "evaluated_at": D0, "decision": "promote"}
+    )
     res = promote_variant("new")
     assert res["status"] == "champion"
     assert fake_db["scoring_variants"].find_one({"_id": "new"})["status"] == "champion"
     assert fake_db["scoring_variants"].find_one({"_id": "old"})["status"] == "retired"
     # the engine now resolves the new champion's config
     assert load_champion_config("buy") == {"version": "v-new"}
+
+
+def test_promote_requires_gate_clearance(fake_db):
+    _variant(fake_db, "s1", status="shadow")
+    with pytest.raises(VariantConflict, match="not cleared"):
+        promote_variant("s1")
+    fake_db["variant_evaluations"].seed(
+        {"variant": "s1", "direction": "buy", "evaluated_at": D0, "decision": "keep_shadow"}
+    )
+    with pytest.raises(VariantConflict, match="not cleared"):
+        promote_variant("s1")
 
 
 def test_promote_errors(fake_db):

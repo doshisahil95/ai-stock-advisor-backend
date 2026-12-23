@@ -139,7 +139,7 @@ evaluation evidence.
   `run_weekly_suggestions --no-notify` truthfully suppress champion outcome
   writes while retaining intentional shadow forward-scoring, and ensure the
   docstring/help matches the actual behavior.
-- [ ] **F2.10 — Outcome rank-IC audit regression.**
+- [x] **F2.10 — Outcome rank-IC audit regression.**
   Add explicit regression coverage that missing scores/excess never misalign;
   retain the already-correct paired appends in `compute_system_performance`.
   If historical adjusted-price migration (B) is approved, document and test

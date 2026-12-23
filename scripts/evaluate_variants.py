@@ -26,8 +26,9 @@ PRE-REGISTERED decision rule (Section 12 / master_todo #93):
 
 Promotion is NEVER automatic — the user is the only actor that flips a variant
 to champion (#96). Retiring a clear loser IS automatic (the whole point of
-"retire losers early"); pass `--no-retire` to disable, or `--dry-run` to write
-nothing. When a variant is filed it is inert here until it has matured.
+"retire losers early"); pass `--no-retire` to disable, or `--dry-run` to skip
+evaluation/retirement writes (the operational heartbeat is still recorded).
+When a variant is filed it is inert here until it has matured.
 
 Run as a MODULE from the repo root:
     PYTHONPATH=. uv run python -m scripts.evaluate_variants --direction=both
@@ -94,20 +95,39 @@ def _load_outcome_index(direction: str, variant: str) -> dict:
     The pairing key is the calendar day + ISIN: the champion and its shadows
     score the SAME universe on the SAME day (one Sunday cron), so a date-level
     key pairs them even though each run has its own microsecond run_date.
+
+    Ambiguity guard: if one variant/day contains multiple distinct
+    `suggestion_run_id`s (manual rerun, retry, same-day ad-hoc), that whole day
+    is excluded. Mixing those outcomes with another variant's single run would
+    pair different universes/runs as if they were the same experiment.
     """
     from app.db.client import Collections
 
     filt = {"$and": [_direction_filter(direction), _variant_filter(variant)]}
     out: dict = {}
+    run_ids_by_day: dict[date, set] = {}
     for o in Collections.suggestion_outcomes().find(filt):
         dt = o.get("suggested_at")
         if dt is None:
             continue
-        key = (_date_key(dt), o["isin"])
+        day = _date_key(dt)
+        run_id = o.get("suggestion_run_id")
+        if run_id is not None:
+            run_ids_by_day.setdefault(day, set()).add(str(run_id))
+        key = (day, o["isin"])
         prev = out.get(key)
         if prev is None or (prev.get("suggested_at") or datetime.min) <= dt:
             out[key] = o
-    return out
+
+    ambiguous_days = {day for day, ids in run_ids_by_day.items() if len(ids) > 1}
+    if ambiguous_days:
+        log.warning(
+            "Excluding %d ambiguous %s day(s) for variant=%s: multiple runs",
+            len(ambiguous_days),
+            direction,
+            variant,
+        )
+    return {key: value for key, value in out.items() if key[0] not in ambiguous_days}
 
 
 # ─────────────────────────────────────────────────────────────────────
@@ -162,24 +182,36 @@ def _window_metrics(
         spearman_ic,
     )
 
-    champ_vals = [v for v in (_excess(o, window_days, flip) for o in champ_index.values()) if v is not None]
-    var_vals = [v for v in (_excess(o, window_days, flip) for o in var_index.values()) if v is not None]
+    def _paired_values(index: dict) -> tuple[list[float], list[float], list[tuple[float, float]]]:
+        excess_vals: list[float] = []
+        scores: list[float] = []
+        pairs: list[tuple[float, float]] = []
+        for key in sorted(index):
+            o = index[key]
+            ex = _excess(o, window_days, flip)
+            if ex is not None:
+                excess_vals.append(ex)
+                score = _score(o)
+                if score is not None:
+                    scores.append(score)
+                    pairs.append((score, ex))
+        return excess_vals, scores, pairs
+
+    champ_vals, _champ_scores, champ_pairs = _paired_values(champ_index)
+    var_vals, _var_scores, var_pairs = _paired_values(var_index)
 
     # Paired diff on the intersection of (day, isin) where BOTH have an outcome.
+    # Sorted keys make the fixed-seed bootstrap stable across processes.
     pairs: list[float] = []
-    for key in set(champ_index) & set(var_index):
+    for key in sorted(set(champ_index) & set(var_index)):
         cv = _excess(champ_index[key], window_days, flip)
         vv = _excess(var_index[key], window_days, flip)
         if cv is not None and vv is not None:
             pairs.append(vv - cv)
 
-    var_ic = spearman_ic(
-        [s for s in (_score(o) for o in var_index.values()) if s is not None],
-        var_vals,
-    )
+    var_ic = spearman_ic([p[0] for p in var_pairs], [p[1] for p in var_pairs])
     champ_ic = spearman_ic(
-        [s for s in (_score(o) for o in champ_index.values()) if s is not None],
-        champ_vals,
+        [p[0] for p in champ_pairs], [p[1] for p in champ_pairs]
     )
 
     ci_lo, ci_hi = bootstrap_mean_ci(
@@ -219,6 +251,36 @@ def _weeks_observed(var_index: dict, now: datetime) -> float:
     earliest = min(days)
     now_date = now.date()
     return round(max(0.0, (now_date - earliest).days / 7.0), 2)
+
+
+def _live_champion_versions(directions: tuple[str, ...]) -> dict[str, str]:
+    """Resolve each direction's live champion version.
+
+    A promoted champion keeps its own slug (e.g. `v5-baseline`), so the old
+    `_id == "champion"` lookup would leave this audit field stale after any
+    Engine Lab promotion. If corrupt data has multiple champions, choose the
+    newest deterministically.
+    """
+    from app.db.client import Collections
+
+    versions: dict[str, str] = {}
+    for direction in directions:
+        champs = list(
+            Collections.scoring_variants().find(
+                {"status": "champion", "direction": direction}
+            )
+        )
+        if not champs:
+            continue
+        champ = max(
+            champs,
+            key=lambda d: (
+                d.get("updated_at") or datetime.min,
+                d.get("_id") == "champion",
+            ),
+        )
+        versions[direction] = (champ.get("config") or {}).get("version", "") or ""
+    return versions
 
 
 # ─────────────────────────────────────────────────────────────────────
@@ -347,12 +409,32 @@ def evaluate_variant(
 
     if not dry_run:
         Collections.variant_evaluations().insert_one(evaluation.to_mongo())
-        if decision == "retire" and allow_retire:
-            Collections.scoring_variants().update_one(
-                {"_id": slug},
-                {"$set": {"status": "retired", "updated_at": utcnow()}},
+        should_auto_retire = (
+            decision == "retire"
+            and allow_retire
+            and variant_doc.get("direction", "buy") == direction
+        )
+        if should_auto_retire:
+            current = Collections.scoring_variants().find_one(
+                {"_id": slug}, {"status": 1}
             )
-            log.warning("Retired losing variant %s (direction=%s)", slug, direction)
+            if current and current.get("status") == "retired":
+                log.info("Variant %s is already retired", slug)
+            else:
+                result = Collections.scoring_variants().update_one(
+                    {"_id": slug, "direction": direction, "status": "shadow"},
+                    {"$set": {"status": "retired", "updated_at": utcnow()}},
+                )
+                if result.matched_count:
+                    log.warning(
+                        "Retired losing variant %s (direction=%s)", slug, direction
+                    )
+                else:
+                    log.warning(
+                        "Retire decision for %s did not match a shadow in direction=%s",
+                        slug,
+                        direction,
+                    )
 
     return evaluation, prev_decision
 
@@ -400,7 +482,10 @@ def main() -> int:
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="Compute + print, but write no variant_evaluations docs and mutate nothing.",
+        help=(
+            "Compute + print without writing variant_evaluations or mutating "
+            "variants. Operational heartbeat metadata is still recorded."
+        ),
     )
     parser.add_argument(
         "--no-retire",
@@ -422,24 +507,24 @@ def main() -> int:
     directions = ("buy", "sell") if args.direction == "both" else (args.direction,)
     now = utcnow()
     allow_retire = not args.no_retire
-    champion_version = ""
-    champ_doc = Collections.scoring_variants().find_one({"_id": "champion"})
-    if champ_doc:
-        champion_version = (champ_doc.get("config") or {}).get("version", "") or ""
+    champion_version_by_direction = _live_champion_versions(directions)
 
     rows: list = []
     with cron_run("evaluate_variants") as hb:
         for direction in directions:
             variants = list(
                 Collections.scoring_variants().find(
-                    {"status": {"$in": list(_EVALUATED_STATUSES)}, "direction": direction}
+                    {
+                        "status": {"$in": list(_EVALUATED_STATUSES)},
+                        "direction": direction,
+                    }
                 )
             )
             for v in variants:
                 ev, prev = evaluate_variant(
                     v,
                     direction,
-                    champion_version,
+                    champion_version_by_direction.get(direction, ""),
                     now,
                     dry_run=args.dry_run,
                     allow_retire=allow_retire,

@@ -450,6 +450,7 @@ def run_suggestions(
     variant: str = "champion",
     shadow: bool = False,
     snapshot: "BuySnapshot | SellSnapshot | None" = None,
+    create_outcomes: bool = True,
 ) -> SuggestionRun:
     """Execute one full suggestions run end-to-end.
 
@@ -457,10 +458,12 @@ def run_suggestions(
     sell-side pipeline.
 
     Phase 14.1 (#91): `variant` tags the run (a scoring_variants slug);
-    `shadow=True` marks a measurement-only run (no dossiers, no outcomes, no
-    digest, is_shadow=True); `snapshot` (optional) reuses an already-fetched
-    market snapshot so a challenger scores the SAME universe/day as the
-    champion instead of re-fetching.
+    `shadow=True` marks a measurement-only run (no dossiers, no digest,
+    is_shadow=True). Scheduled shadows still create tagged outcomes for forward
+    scoring; an explicit manual no-notify path may suppress them via
+    `create_outcomes=False`. `snapshot` (optional) reuses an already-fetched
+    market snapshot so a challenger scores the SAME universe/day as the champion
+    instead of re-fetching.
 
     Args:
         config: scoring config override. Defaults to DEFAULT_CONFIG
@@ -471,8 +474,11 @@ def run_suggestions(
             runs do not spam delivery.
         direction: 'buy' (existing pipeline) or 'sell' (F2).
         variant: run tag (scoring_variants slug); default "champion".
-        shadow: measurement-only run flag (skips dossiers/outcomes/digest).
+        shadow: measurement-only run flag (skips dossiers/digest).
         snapshot: optional pre-built BuySnapshot/SellSnapshot to reuse.
+        create_outcomes: when False (manual --no-notify), suppress ALL outcome
+            writes including shadows. When True, normal behavior applies:
+            champion writes require notify; shadows always forward-score.
     """
     if direction == "sell":
         if config is None:
@@ -491,6 +497,7 @@ def run_suggestions(
             variant=variant,
             shadow=shadow,
             snapshot=snapshot,
+            create_outcomes=create_outcomes,
         )
     # Default and back-compat: buy
     if config is None:
@@ -507,6 +514,7 @@ def run_suggestions(
         variant=variant,
         shadow=shadow,
         snapshot=snapshot,
+        create_outcomes=create_outcomes,
     )
 
 
@@ -799,12 +807,14 @@ def run_shadows_for_direction(
     snapshot: BuySnapshot | SellSnapshot,
     run_type: str = "scheduled",
     max_n: int = SHADOW_VARIANTS_MAX,
+    create_outcomes: bool = True,
 ) -> list[SuggestionRun]:
     """Score each registered shadow variant over a shared snapshot; persist each.
 
-    LLM-free (skip_dossiers), no digest, is_shadow=True. Tagged outcomes ARE
-    created for forward scoring. One variant failing never aborts the rest.
-    Returns the persisted shadow runs.
+    LLM-free (skip_dossiers), no digest, is_shadow=True. Tagged outcomes are
+    created for forward scoring when `create_outcomes` is true (the default,
+    including the Sunday cron). Manual no-notify passes false so it writes no
+    outcomes. One variant failing never aborts the rest. Returns the runs.
     """
     variants = load_shadow_variants(direction, max_n=max_n)
     if not variants:
@@ -828,6 +838,7 @@ def run_shadows_for_direction(
                 notify=False,
                 skip_dossiers=True,
                 snapshot=snapshot,
+                create_outcomes=create_outcomes,
             )
             runs.append(run)
         except Exception:
@@ -846,6 +857,7 @@ def _run_buy_pipeline(
     variant: str = "champion",
     shadow: bool = False,
     snapshot: BuySnapshot | None = None,
+    create_outcomes: bool = True,
 ) -> SuggestionRun:
     cfg = config
     if top_k_override is not None:
@@ -935,8 +947,9 @@ def _run_buy_pipeline(
 
             # Phase 14.1 (#92): create outcomes for the champion (notify) AND
             # for shadows (so a challenger is forward-scored) — but send the
-            # digest ONLY for the champion. Decoupled on purpose.
-            if (notify or shadow) and run.top_candidates:
+            # digest ONLY for the champion. Decoupled on purpose. Manual
+            # --no-notify passes create_outcomes=False to suppress all writes.
+            if create_outcomes and (notify or shadow) and run.top_candidates:
                 try:
                     create_outcomes_for_run(
                         inserted_id,
@@ -995,6 +1008,7 @@ def _run_sell_pipeline(
     variant: str = "champion",
     shadow: bool = False,
     snapshot: SellSnapshot | None = None,
+    create_outcomes: bool = True,
 ) -> SuggestionRun:
     """Sell-side pipeline. Universe = active holdings."""
     cfg = config
@@ -1086,8 +1100,9 @@ def _run_sell_pipeline(
             inserted_id = _persist_run(run)
 
             # Phase 14.1 (#92): outcomes for the champion (notify) AND for
-            # shadows (forward-scoring); digest only for the champion.
-            if (notify or shadow) and run.top_candidates:
+            # shadows (forward-scoring); digest only for the champion. Manual
+            # --no-notify passes create_outcomes=False to suppress all writes.
+            if create_outcomes and (notify or shadow) and run.top_candidates:
                 try:
                     create_outcomes_for_run(
                         inserted_id,

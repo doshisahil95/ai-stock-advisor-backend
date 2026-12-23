@@ -46,6 +46,9 @@ def test_list_variants_endpoint_serializes(fake_db):
 def test_promote_endpoint_success(fake_db):
     _variant(fake_db, "old", status="champion")
     _variant(fake_db, "new", status="shadow")
+    fake_db["variant_evaluations"].seed(
+        {"variant": "new", "direction": "buy", "evaluated_at": D0, "decision": "promote"}
+    )
     res = promote_scoring_variant("new")
     assert res["status"] == "champion"
     assert fake_db["scoring_variants"].find_one({"_id": "old"})["status"] == "retired"
@@ -59,6 +62,11 @@ def test_promote_endpoint_404_and_409(fake_db):
     with pytest.raises(HTTPException) as e409:
         promote_scoring_variant("champ")
     assert e409.value.status_code == 409
+    _variant(fake_db, "uncleared", status="shadow")
+    with pytest.raises(HTTPException) as gate:
+        promote_scoring_variant("uncleared")
+    assert gate.value.status_code == 409
+    assert "not cleared" in gate.value.detail
 
 
 def test_retire_endpoint_success_and_guards(fake_db):

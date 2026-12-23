@@ -71,8 +71,12 @@ def _signal_health_anomalies() -> tuple[bool, list[str]]:
     for direction in ("buy", "sell"):
         try:
             anomalies.extend(evaluate_direction(direction).get("anomalies", []))
-        except Exception:
+        except Exception as exc:
             log.exception("Signal-health evaluation failed for %s", direction)
+            anomalies.append(
+                f"[{direction}] SIGNAL HEALTH CHECK FAILED "
+                f"({type(exc).__name__}: {exc}); no liveness conclusion possible"
+            )
     return True, anomalies
 
 
@@ -208,8 +212,9 @@ def main() -> int:
         # Phase 14.1 (#94) — fold the signal-liveness safety net into this ONE
         # daily health check (Sunday only; the suggestions run writes the
         # signal_health block at 07:00). No separate signal-health email.
-        _, signal_anomalies = _signal_health_anomalies()
+        signal_checked, signal_anomalies = _signal_health_anomalies()
         anomalies.extend(signal_anomalies)
+        hb.metadata["signal_health_checked"] = signal_checked
 
         hb.metadata["per_cron_status"] = per_cron_status
         hb.metadata["anomaly_count"] = len(anomalies)

@@ -164,16 +164,27 @@ def test_neutral_flat_news_signals_not_inert():
     assert health["inert_signals"] == []
 
 
-def test_news_signals_exempt_from_zero_spread_but_dead_when_all_missing():
-    # Event-driven news signals can legitimately be flat at any value (quiet
-    # week / no new stories), so a zero spread is NOT inert for them.
-    for val in ("0.0000", "42.0000"):
+def test_news_signals_neutral_baseline_ok_but_nonneutral_flat_is_inert():
+    # Quiet-week baseline values are legitimate for event-driven signals.
+    for name, neutral in (
+        ("news_story_velocity", "1.0000"),
+        ("news_story_count", "0.0000"),
+        ("high_severity_negative_count", "0.0000"),
+        ("news_net_sentiment", "0.0000"),
+    ):
         cands = [
-            _cand(f"INE000A0100{i}", [_sig("news_net_sentiment", val)])
-            for i in range(1, 5)
+            _cand(f"INE000A0100{i}", [_sig(name, neutral)]) for i in range(1, 5)
         ]
-        assert compute_signal_health(cands)["signals"]["news_net_sentiment"]["inert"] is False
-    # But a feed that is entirely MISSING for everyone is still dead.
+        assert compute_signal_health(cands)["signals"][name]["inert"] is False
+    # A present-but-stuck non-neutral feed is suspicious and must be caught.
+    stuck = [
+        _cand(f"INE000A0100{i}", [_sig("news_net_sentiment", "42.0000")])
+        for i in range(1, 5)
+    ]
+    health = compute_signal_health(stuck)
+    assert health["signals"]["news_net_sentiment"]["inert"] is True
+    assert health["signals"]["news_net_sentiment"]["inert_reason"] == "zero_spread"
+    # A feed that is entirely MISSING for everyone is still dead.
     dead = [
         _cand(f"INE000A0100{i}", [_sig("news_net_sentiment", "", available=False)])
         for i in range(1, 5)
