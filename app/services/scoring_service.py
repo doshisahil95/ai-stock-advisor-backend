@@ -285,6 +285,18 @@ def _flt(v: Any) -> float | None:
         return None
 
 
+def _price_close(row: dict) -> float | None:
+    """Adjusted close for return/risk math, with raw-close fallback.
+
+    yfinance's raw close is not split/bonus adjusted. Signal math uses the
+    adjusted series so corporate actions do not look like price momentum or
+    drawdowns. The latest raw close is still used for display, position value,
+    gates, and alerts.
+    """
+    adj = _flt(row.get("adj_close"))
+    return adj if adj is not None else _flt(row.get("close"))
+
+
 def _normalize_to_100(
     values: list[float | None], lower_is_better: bool = False
 ) -> list[float | None]:
@@ -496,25 +508,42 @@ def gates_summary(gates: list[GateResult]) -> tuple[int, int, int, bool]:
     return passed, failed, skipped, eligible
 
 
+def _aligned_adjusted_closes(
+    price_history: list[dict], lookback: int
+) -> list[float]:
+    """Newest-first adjusted closes for exactly `lookback + 1` sessions.
+
+    Returning [] when any session is missing/invalid prevents a data gap from
+    being compressed into an artificial one-day return.
+    """
+    window = price_history[: lookback + 1]
+    if len(window) < lookback + 1:
+        return []
+    closes: list[float] = []
+    for row in window:
+        c = _price_close(row)
+        if c is None or c <= 0:
+            return []
+        closes.append(c)
+    return closes
+
+
 def _price_risk_metrics(
     price_history: list[dict], lookback: int = 63
 ) -> dict[str, float | None]:
-    """Annualized volatility, downside deviation, and max drawdown (#101).
+    """Annualized volatility, target downside deviation, max drawdown (#101).
 
-    Computed from the already-loaded price history (newest first). All three
-    are lower-is-better except `max_drawdown_pct`, which is negative (a value
-    closer to 0 means a shallower drawdown).
+    Volatility and downside deviation use `lookback` sessions. Max drawdown
+    uses the full loaded 52-week window (up to 252 sessions). All use adjusted
+    closes. Volatility and downside deviation are lower-is-better;
+    `max_drawdown_pct` is negative, so closer to zero is better.
     """
     out: dict[str, float | None] = {
         "volatility_annualized": None,
         "downside_deviation": None,
         "max_drawdown_pct": None,
     }
-    closes: list[float] = []
-    for row in price_history[: lookback + 1]:
-        c = _flt(row.get("close"))
-        if c is not None and c > 0:
-            closes.append(c)
+    closes = _aligned_adjusted_closes(price_history, lookback)
     if len(closes) < 3:
         return out
 
@@ -526,23 +555,32 @@ def _price_risk_metrics(
     if len(daily_returns) >= 2:
         vol = statistics.stdev(daily_returns) * (252 ** 0.5)
         out["volatility_annualized"] = round(vol, 6)
-        negatives = [r for r in daily_returns if r < 0]
-        if len(negatives) >= 2:
-            downside = statistics.stdev(negatives) * (252 ** 0.5)
-            out["downside_deviation"] = round(downside, 6)
+        # Target downside deviation (MAR = 0) over ALL observations. Using
+        # only negative returns would give a constant -1% series a score of 0.
+        downside = (
+            sum(min(r, 0.0) ** 2 for r in daily_returns) / len(daily_returns)
+        ) ** 0.5 * (252 ** 0.5)
+        out["downside_deviation"] = round(downside, 6)
 
-    # Max drawdown is path-dependent. The history is newest-first, so walk it
-    # oldest-to-newest to measure a true peak-to-trough decline.
-    peak = closes[-1]
-    max_dd = 0.0
-    for c in reversed(closes):
-        if c > peak:
-            peak = c
-        if peak > 0:
-            dd = (c / peak - 1.0) * 100
-            if dd < max_dd:
-                max_dd = dd
-    out["max_drawdown_pct"] = round(max_dd, 4)
+    # Max drawdown is path-dependent. Use the full loaded 52-week window,
+    # not just the volatility lookback, and walk oldest-to-newest. Ignore a
+    # missing adjusted price rather than fabricating a path across the gap.
+    dd_closes = [
+        c
+        for c in (_price_close(row) for row in price_history[:252])
+        if c is not None and c > 0
+    ]
+    if len(dd_closes) >= 2:
+        peak = dd_closes[-1]
+        max_dd = 0.0
+        for c in reversed(dd_closes):
+            if c > peak:
+                peak = c
+            if peak > 0:
+                dd = (c / peak - 1.0) * 100
+                if dd < max_dd:
+                    max_dd = dd
+        out["max_drawdown_pct"] = round(max_dd, 4)
     return out
 
 
@@ -558,14 +596,10 @@ def _risk_adjusted_momentum(
     (no extra reads). Returns None when there is too little history or the
     volatility is zero/undefined.
     """
-    if return_3m_pct is None or len(price_history) <= lookback:
+    if return_3m_pct is None:
         return None
-    closes: list[float] = []
-    for row in price_history[: lookback + 1]:
-        c = _flt(row.get("close"))
-        if c is not None and c > 0:
-            closes.append(c)
-    if len(closes) < lookback:
+    closes = _aligned_adjusted_closes(price_history, lookback)
+    if len(closes) < lookback + 1:
         return None
     daily_returns = [
         closes[i] / closes[i + 1] - 1.0
@@ -593,10 +627,12 @@ def extract_signals(
 ) -> dict[str, float | None]:
     """Pull all raw signal values from fundamentals + price history + news.
 
-    Phase 14.2 (#98/#99): v2 adds the stored-but-unused fundamentals (forward
-    P/E, PEG, profit margin, beta); v3 adds relative strength vs the
-    equal-weighted NIFTY 100 over 3m/6m. v1 (default) keeps the exact pre-#98
-    shape so it is a valid shadow baseline.
+    Phase 14.2 signal sets are cumulative: v2 adds forward P/E, PEG, profit
+    margin and beta; v3 adds relative strength vs the equal-weighted NIFTY
+    100; v4 adds risk-adjusted momentum; v5 adds volatility/downside/max
+    drawdown; v6 adds volume surge. v1 (default) keeps the exact pre-#98 shape.
+    Return/risk math uses adjusted closes (raw close fallback); `_latest_close`
+    remains the raw close for display, position value, gates, and alerts.
     """
     signals: dict[str, float | None] = {}
     v2_fields = ("pe_forward", "peg_ratio", "profit_margin", "beta")
@@ -614,7 +650,6 @@ def extract_signals(
         signals["pe_ratio"] = _flt(fundamentals.get("pe_ratio"))
         signals["pb_ratio"] = _flt(fundamentals.get("pb_ratio"))
         signals["earnings_growth_yoy"] = _flt(fundamentals.get("earnings_growth_yoy"))
-        signals["revenue_growth_yoy"] = _flt(fundamentals.get("revenue_growth_yoy"))
         if is_v2:
             for field in v2_fields:
                 signals[field] = _flt(fundamentals.get(field))
@@ -627,51 +662,49 @@ def extract_signals(
             "pe_ratio",
             "pb_ratio",
             "earnings_growth_yoy",
-            "revenue_growth_yoy",
         ] + ([*v2_fields] if is_v2 else []):
             signals[k] = None
 
     if price_history and len(price_history) >= 2:
-        latest_close = _flt(price_history[0].get("close"))
-        signals["_latest_close"] = latest_close
+        signals["_latest_close"] = _flt(price_history[0].get("close"))
+        latest_signal_close = _price_close(price_history[0])
 
-        if len(price_history) > 63 and latest_close is not None:
-            old = _flt(price_history[63].get("close"))
+        if len(price_history) > 63 and latest_signal_close is not None:
+            old = _price_close(price_history[63])
             signals["return_3m"] = (
-                (latest_close / old - 1) * 100 if old and old > 0 else None
+                (latest_signal_close / old - 1) * 100
+                if old and old > 0
+                else None
             )
         else:
             signals["return_3m"] = None
 
-        if len(price_history) > 126 and latest_close is not None:
-            old = _flt(price_history[126].get("close"))
+        if len(price_history) > 126 and latest_signal_close is not None:
+            old = _price_close(price_history[126])
             signals["return_6m"] = (
-                (latest_close / old - 1) * 100 if old and old > 0 else None
+                (latest_signal_close / old - 1) * 100
+                if old and old > 0
+                else None
             )
         else:
             signals["return_6m"] = None
 
         window = price_history[: min(252, len(price_history))]
-        closes = [_flt(p.get("close")) for p in window]
-        closes = [c for c in closes if c is not None]
-        if closes and latest_close is not None:
+        closes = [
+            c for c in (_price_close(p) for p in window) if c is not None and c > 0
+        ]
+        if closes and latest_signal_close is not None:
             high_52w = max(closes)
-            low_52w = min(closes)
             signals["dist_from_52w_high_pct"] = (
-                (latest_close / high_52w - 1) * 100 if high_52w > 0 else None
-            )
-            signals["dist_from_52w_low_pct"] = (
-                (latest_close / low_52w - 1) * 100 if low_52w > 0 else None
+                (latest_signal_close / high_52w - 1) * 100 if high_52w > 0 else None
             )
         else:
             signals["dist_from_52w_high_pct"] = None
-            signals["dist_from_52w_low_pct"] = None
     else:
         signals["_latest_close"] = None
         signals["return_3m"] = None
         signals["return_6m"] = None
         signals["dist_from_52w_high_pct"] = None
-        signals["dist_from_52w_low_pct"] = None
 
     if is_v3:
         bench = benchmark_returns or {}
@@ -698,15 +731,25 @@ def extract_signals(
         signals["max_drawdown_pct"] = risk["max_drawdown_pct"]
 
     if is_v6:
-        volumes: list[float] = []
-        for row in price_history[:21]:
+        # Keep row alignment: a missing latest volume must not promote the
+        # previous session into "today". Convert to current-share-equivalent
+        # volume (raw volume × close / adj_close) so splits do not look like
+        # a volume surge. Fall back to factor 1.0 when adj_close is unavailable.
+        volume_rows = price_history[:21]
+        adjusted_volumes: list[float] = []
+        for row in volume_rows:
             v = _flt(row.get("volume"))
-            if v is not None and v >= 0:
-                volumes.append(v)
-        if len(volumes) >= 21 and sum(volumes[1:]) > 0:
-            avg20 = sum(volumes[1:21]) / 20.0
+            close = _flt(row.get("close"))
+            adj = _flt(row.get("adj_close"))
+            if v is None or v < 0 or close is None or close <= 0:
+                adjusted_volumes = []
+                break
+            factor = close / adj if adj is not None and adj > 0 else 1.0
+            adjusted_volumes.append(v * factor)
+        if len(adjusted_volumes) >= 21:
+            avg20 = sum(adjusted_volumes[1:21]) / 20.0
             signals["volume_surge"] = (
-                volumes[0] / avg20 if avg20 > 0 else None
+                adjusted_volumes[0] / avg20 if avg20 > 0 else None
             )
         else:
             signals["volume_surge"] = None
@@ -1277,7 +1320,7 @@ def score_candidates(
     signal_set = cfg.get("signal_set", "v1")
     group_signals_def = group_signals_for_config(cfg)
     benchmark_returns: dict = {}
-    if signal_set == "v3" and benchmark_isins:
+    if signal_set in ("v3", "v4", "v5", "v6") and benchmark_isins:
         from app.services.price_service import compute_ew_return_from_histories
 
         bench_hist = benchmark_price_history_by_isin or {}

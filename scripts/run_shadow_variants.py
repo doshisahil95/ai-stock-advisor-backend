@@ -2,8 +2,9 @@
 
 Builds a FRESH market snapshot per side and scores every registered shadow
 variant (`scoring_variants` status="shadow") over it — the SAME code path the
-Sunday cron uses, but on demand. LLM-free (no dossiers), notify=False (no
-outcomes, no digest); each challenger is persisted as an is_shadow run.
+Sunday cron uses, but on demand. LLM-free (no dossiers), no digest; each
+challenger is persisted as an is_shadow run and its tagged outcomes are
+created for forward scoring.
 
 Run as a module from the repo root:
     PYTHONPATH=. uv run python -m scripts.run_shadow_variants --direction=both

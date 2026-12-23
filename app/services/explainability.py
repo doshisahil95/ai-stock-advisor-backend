@@ -179,14 +179,14 @@ SIGNAL_META: dict[str, dict[str, str]] = {
     },
     "downside_deviation": {
         "display_name": "Downside Deviation",
-        "short_description": "Volatility of negative daily returns only, annualized.",
-        "what_higher_means": "Lower means smaller and calmer losing days.",
+        "short_description": "Target downside deviation: root-mean-square of negative daily returns (zeros included), annualized.",
+        "what_higher_means": "Lower means less downside-risk drag; persistent losses score worse, not zero.",
         "formatter_kind": "percent_decimal",
         "fundamentals_field": None,
     },
     "max_drawdown_pct": {
         "display_name": "Max Drawdown",
-        "short_description": "Largest peak-to-trough fall over the lookback window.",
+        "short_description": "Largest peak-to-trough fall over the full loaded 52-week window.",
         "what_higher_means": "Closer to 0 means a shallower historical drawdown (less pain).",
         "formatter_kind": "percent_already",
         "fundamentals_field": None,
@@ -261,7 +261,8 @@ GROUP_META: dict[str, dict[str, str]] = {
         "weight_pct": "30%",
         "what_it_measures": (
             "How financially healthy and well-run the business is. "
-            "Built from ROE, ROA, operating margin, and debt levels."
+            "Built from ROE, ROA, margins, debt, profit margin, beta, and "
+            "price-based risk factors (volatility, downside deviation, drawdown)."
         ),
         "interpretation_strong": "Strong fundamentals. The company makes good money and is not over-leveraged.",
         "interpretation_ok": "Average fundamentals for the NIFTY 100 universe.",
@@ -271,8 +272,8 @@ GROUP_META: dict[str, dict[str, str]] = {
         "display_name": "Valuation",
         "weight_pct": "25%",
         "what_it_measures": (
-            "How expensive the stock is relative to its earnings, book value, and growth. "
-            "Built from P/E, P/B, and earnings growth."
+            "How expensive the stock is relative to earnings, book value, and growth. "
+            "Built from trailing/forward P/E, P/B, earnings growth, and PEG."
         ),
         "interpretation_strong": "Looks cheap relative to peers. Could be a value opportunity or a value trap.",
         "interpretation_ok": "Reasonably priced. Not a bargain, not expensive.",
@@ -282,8 +283,9 @@ GROUP_META: dict[str, dict[str, str]] = {
         "display_name": "Momentum",
         "weight_pct": "25%",
         "what_it_measures": (
-            "Whether the stock price has been trending up or down recently. "
-            "Built from 3-month return, 6-month return, and distance from 52-week high."
+            "Whether the stock has been trending up or down, absolutely and vs NIFTY. "
+            "Built from 3/6-month returns, relative strength, distance from "
+            "52-week high, risk-adjusted momentum, and volume surge."
         ),
         "interpretation_strong": "Trading near recent highs with strong recent gains. Trend is your friend, until it isn't.",
         "interpretation_ok": "Mixed price action. No clear up- or down-trend.",
@@ -653,6 +655,7 @@ def _interpret_confidence(score: float | None) -> str:
 def _build_signal_meta(
     signals: list[dict],
     fundamentals_doc: dict | None,
+    direction: str = "buy",
 ) -> list[dict]:
     """Per-signal display rows for the UI.
 
@@ -680,12 +683,18 @@ def _build_signal_meta(
             )
             continue
 
-        # Find which group this signal belongs to
-        group = ""
-        for group_name, group_def in _GROUP_TO_SIGNALS.items():
-            if signal_name in group_def:
-                group = group_name
-                break
+        # Find which group this signal belongs to in this run's direction.
+        # Several names (P/E, news, etc.) exist on both sides; the sell context
+        # must not be labelled with the buy group.
+        relevant_groups = _SELL_GROUPS if direction == "sell" else _BUY_GROUPS
+        group = next(
+            (
+                group_name
+                for group_name in relevant_groups
+                if signal_name in _GROUP_TO_SIGNALS.get(group_name, set())
+            ),
+            "",
+        )
 
         raw_formatted = "—"
         if meta.get("fundamentals_field") and fundamentals_doc:
@@ -848,6 +857,7 @@ def enrich_candidate(
     candidate["signal_meta"] = _build_signal_meta(
         candidate.get("signals", []),
         fundamentals_doc,
+        direction=direction,
     )
     candidate["group_meta"] = _build_group_meta(candidate, direction=direction)
     candidate["gate_meta"] = _build_gate_meta(candidate.get("gates", []))

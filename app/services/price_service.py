@@ -77,6 +77,17 @@ def fetch_eod_prices(
     )  # yfinance is exclusive on end
     start_date = end_date - timedelta(days=days_back)
 
+    def _download(tickers: list[str]):
+        return yf.download(
+            tickers=" ".join(tickers),
+            start=start_date,
+            end=end_date,
+            auto_adjust=False,
+            group_by="ticker",
+            progress=False,
+            threads=True,
+        )
+
     tickers_list = list(ticker_meta.keys())
     log.info(
         "Fetching prices for %d tickers (%d days back)", len(tickers_list), days_back
@@ -87,23 +98,27 @@ def fetch_eod_prices(
         log.info("  Batch %d: %d tickers", i // BATCH_SIZE + 1, len(batch))
 
         try:
-            # auto_adjust=False: keep raw close + adj close separate
-            # group_by='ticker': nested DataFrame keyed by ticker
-            df = yf.download(
-                tickers=" ".join(batch),
-                start=start_date,
-                end=end_date,
-                auto_adjust=False,
-                group_by="ticker",
-                progress=False,
-                threads=True,
-            )
+            # auto_adjust=False: keep raw close + adj close separate.
+            df = _download(batch)
         except Exception as exc:
             log.error("Batch fetch failed: %s — falling back to per-ticker", exc)
             df = None
 
         if df is None or df.empty:
-            log.warning("Batch returned empty df — skipping")
+            # One bad ticker can poison a batch. Retry each member independently
+            # so the rest of the batch still lands.
+            log.warning("Batch returned empty/failed — retrying per ticker")
+            for yt in batch:
+                try:
+                    one = _download([yt])
+                except Exception as exc:
+                    log.error("Per-ticker fetch failed for %s: %s", yt, exc)
+                    continue
+                if one is None or one.empty:
+                    log.warning("Ticker %s returned empty data", yt)
+                    continue
+                one_rows = _df_to_rows(one, yt, ticker_meta[yt])
+                all_rows.extend(one_rows)
             continue
 
         # When only one ticker is in the batch, df has flat columns (no MultiIndex)
@@ -170,6 +185,13 @@ def _df_to_rows(ticker_df, yahoo_ticker: str, meta: dict) -> list[dict]:
             if any(p is None or pd.isna(p) for p in (open_p, high, low, close)):
                 continue
 
+            volume_value = 0 if volume is None or pd.isna(volume) else int(volume)
+            adj_close_value = (
+                None
+                if adj_close is None or pd.isna(adj_close)
+                else Decimal(str(round(float(adj_close), 4)))
+            )
+
             # Cast pandas Timestamp -> UTC datetime
             ts = date_idx.to_pydatetime()
             if ts.tzinfo is None:
@@ -187,10 +209,8 @@ def _df_to_rows(ticker_df, yahoo_ticker: str, meta: dict) -> list[dict]:
                     "high": Decimal(str(round(float(high), 4))),
                     "low": Decimal(str(round(float(low), 4))),
                     "close": Decimal(str(round(float(close), 4))),
-                    "volume": int(volume or 0),
-                    "adj_close": Decimal(str(round(float(adj_close), 4)))
-                    if adj_close is not None
-                    else None,
+                    "volume": volume_value,
+                    "adj_close": adj_close_value,
                     "source": "yfinance",
                     "fetched_at": utcnow(),
                     "_schema_version": 1,
@@ -1077,6 +1097,11 @@ def compute_ew_benchmark_return(
       * outcome_tracker._compute_nifty100_ew_return (forward scoring), and
       * suggestion_engine (relative-strength signals).
 
+    Uses adjusted closes (raw-close fallback) so the forward benchmark has the
+    same corporate-action basis as the relative-strength signal. Existing
+    `nifty_at_*` values already stored on historical outcomes are NOT
+    rewritten; only new calculations use this basis.
+
     `cache` is a per-call dict keyed by (from_date, to_date). Every candidate
     from one run shares `suggested_at` (and therefore the target dates), so
     this collapses the per-outcome recompute from O(candidates) to O(1) per
@@ -1093,7 +1118,7 @@ def compute_ew_benchmark_return(
             Collections.prices_daily()
             .find(
                 {"isin": isin, "date": {"$lte": from_date}},
-                {"close": 1, "date": 1},
+                {"close": 1, "adj_close": 1, "date": 1},
             )
             .sort("date", -1)
             .limit(1)
@@ -1102,15 +1127,15 @@ def compute_ew_benchmark_return(
             Collections.prices_daily()
             .find(
                 {"isin": isin, "date": {"$lte": to_date}},
-                {"close": 1, "date": 1},
+                {"close": 1, "adj_close": 1, "date": 1},
             )
             .sort("date", -1)
             .limit(1)
         )
         if not history_from or not history_to:
             continue
-        p_from = _flt_price(history_from[0].get("close"))
-        p_to = _flt_price(history_to[0].get("close"))
+        p_from = _signal_price(history_from[0])
+        p_to = _signal_price(history_to[0])
         if p_from is None or p_to is None or p_from <= 0:
             continue
         returns.append((p_to / p_from - 1) * 100)
@@ -1125,13 +1150,20 @@ def _flt_price(value) -> float | None:
     if value is None:
         return None
     if isinstance(value, Decimal128):
-        return float(value.to_decimal())
+        value = value.to_decimal()
     if isinstance(value, Decimal):
-        return float(value)
+        return float(value) if value.is_finite() else None
     try:
-        return float(value)
+        out = float(value)
     except (TypeError, ValueError):
         return None
+    return out if out == out and abs(out) != float("inf") else None
+
+
+def _signal_price(value) -> float | None:
+    """Adjusted close for signal math, with raw-close fallback."""
+    adj = _flt_price(value.get("adj_close"))
+    return adj if adj is not None else _flt_price(value.get("close"))
 
 
 def compute_ew_return_from_histories(
@@ -1153,8 +1185,8 @@ def compute_ew_return_from_histories(
         history = price_history_by_isin.get(isin) or []
         if len(history) <= lookback_days:
             continue
-        latest = _flt_price(history[0].get("close"))
-        old = _flt_price(history[lookback_days].get("close"))
+        latest = _signal_price(history[0])
+        old = _signal_price(history[lookback_days])
         if latest is None or old is None or old <= 0:
             continue
         returns.append((latest / old - 1) * 100)

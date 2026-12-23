@@ -535,7 +535,7 @@ class BuySnapshot:
     next_earnings_by_isin: dict
     # Phase 14.2 (#99): NIFTY 100 price histories for relative-strength
     # signals. Defaulted so v1/v2 snapshots (and tests) need not populate it;
-    # only built when cfg.signal_set == "v3" to avoid extra reads.
+    # loaded for every cumulative signal set that uses RS (v3-v6).
     benchmark_price_history_by_isin: dict = field(default_factory=dict)
     benchmark_isins: list[str] = field(default_factory=list)
 
@@ -615,12 +615,12 @@ def build_buy_snapshot(
     )
     log.info("After freshness filter: %d candidates", len(filtered))
 
-    # Phase 14.2 (#99): benchmark histories are only needed by v3 (relative
-    # strength) and are loaded once per snapshot, so the champion and every
-    # shadow variant share the identical benchmark. v1/v2 skip the reads.
+    # Phase 14.2 (#99): benchmark histories are needed by every cumulative
+    # signal set that includes relative strength (v3-v6). Loaded once per
+    # snapshot, so the champion and every shadow share the same benchmark.
     benchmark_isins: list[str] = []
     benchmark_map: dict[str, list[dict]] = {}
-    if cfg.get("signal_set") == "v3":
+    if cfg.get("signal_set") in ("v3", "v4", "v5", "v6"):
         benchmark_isins = load_nifty100_isins()
         benchmark_map = load_price_histories(
             benchmark_isins, days=PRICE_HISTORY_DAYS
@@ -768,8 +768,9 @@ def score_sell_snapshot(snapshot: SellSnapshot, cfg: dict) -> list:
 # Each weekly run scores the champion AND up to SHADOW_VARIANTS_MAX registered
 # challengers over the SAME snapshot (same universe/day), forward-scored via
 # the existing suggestion_outcomes machinery. Shadows are LLM-free (no
-# dossiers), notify=False (no outcomes/digest), and persisted as is_shadow
-# runs. Sequential by design (1 GB t3.micro RAM).
+# dossiers) and persisted as is_shadow runs; they DO create tagged outcomes
+# for forward scoring, but never send a digest. Sequential by design (1 GB
+# t3.micro RAM).
 
 SHADOW_VARIANTS_MAX = 3
 
@@ -801,8 +802,9 @@ def run_shadows_for_direction(
 ) -> list[SuggestionRun]:
     """Score each registered shadow variant over a shared snapshot; persist each.
 
-    LLM-free (skip_dossiers), notify=False (no outcomes/digest), is_shadow=True.
-    One variant failing never aborts the rest. Returns the persisted shadow runs.
+    LLM-free (skip_dossiers), no digest, is_shadow=True. Tagged outcomes ARE
+    created for forward scoring. One variant failing never aborts the rest.
+    Returns the persisted shadow runs.
     """
     variants = load_shadow_variants(direction, max_n=max_n)
     if not variants:

@@ -122,6 +122,46 @@ def test_v3_scoring_uses_new_signals():
     } <= names
 
 
+def test_cumulative_v4_v5_v6_score_with_benchmark_returns():
+    # Newest-first benchmark: index 0=110, 63=105, 126=100.
+    bench_hist = {
+        "N1": (
+            [{"close": 110}]
+            + [{"close": 108}] * 62
+            + [{"close": 105}]
+            + [{"close": 103}] * 62
+            + [{"close": 100}]
+        ),
+    }
+    for config in (
+        {**DEFAULT_CONFIG, "signal_set": "v4"},
+        {**DEFAULT_CONFIG, "signal_set": "v5"},
+        {**DEFAULT_CONFIG, "signal_set": "v6"},
+    ):
+        scored = score_candidates(
+            _candidates(),
+            {"INE000A01001": dict(FUNDAMENTALS), "INE000A01002": dict(FUNDAMENTALS)},
+            {"INE000A01001": _prices(), "INE000A01002": _prices()},
+            {"INE000A01001": {"has_news": False}, "INE000A01002": {"has_news": False}},
+            config=config,
+            next_earnings_by_isin={},
+            benchmark_price_history_by_isin=bench_hist,
+            benchmark_isins=["N1"],
+        )
+        sig = {s.signal_name: s for s in scored[0].signals}
+        assert sig["relative_strength_3m"].available is True
+        assert sig["relative_strength_6m"].available is True
+
+
+def test_adjusted_close_drives_signal_math_but_raw_close_is_latest():
+    history = [{"close": 50, "adj_close": 100}]
+    history += [{"close": 100, "adj_close": 100}] * 62
+    history += [{"close": 100, "adj_close": 50}]
+    sig = extract_signals(FUNDAMENTALS, history, None, signal_set="v6")
+    assert sig["_latest_close"] == 50
+    assert sig["return_3m"] == 100.0
+
+
 def test_v1_scoring_omits_new_signals():
     scored = _score(LEGACY_CONFIG_V1)
     names = {s.signal_name for s in scored[0].signals}
@@ -191,13 +231,18 @@ def test_v5_groups_include_risk_factors():
 
 
 def test_price_risk_metrics_shape_and_signs():
-    # A monotone rise: no drawdown, downside deviation undefined (no negative
-    # days), volatility > 0.
+    # A monotone rise: no drawdown, no downside deviation, volatility > 0.
     rising = [{"close": 100 + i} for i in range(64, 0, -1)]
     m = _price_risk_metrics(rising)
     assert m["max_drawdown_pct"] == 0.0
-    assert m["downside_deviation"] is None
+    assert m["downside_deviation"] == 0.0
     assert m["volatility_annualized"] is not None
+
+    # Persistent -1% daily losses: target downside deviation must be nonzero.
+    falling = [{"close": 100 * (0.99 ** (63 - i))} for i in range(64)]
+    m_fall = _price_risk_metrics(falling)
+    assert m_fall["downside_deviation"] is not None
+    assert m_fall["downside_deviation"] > 0
 
     # Newest-first: started at 50 (newest), was 100 before -> a 50% drawdown.
     drop = [{"close": 50}] * 34 + [{"close": 100}] * 30

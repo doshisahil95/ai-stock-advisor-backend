@@ -65,6 +65,15 @@ features into the fix commits.
   Update v3-only benchmark comments, signal extraction docs, and group
   descriptions that omit v2-v6 inputs. Remove or justify dead extracted fields.
 
+### Historical-outcome decision (required before commit)
+
+Production read-only check: **40 of 395** matured 90-day outcomes differ by
+>0.5pp when computed from adjusted rather than raw prices. **Decision: A (approved 2026-12-23).** Leave `price_at_*`, `nifty_at_*`,
+and `excess_return_*` history unchanged. New signal/benchmark calculations
+use adjusted prices. Do not silently mix; any future historical migration B
+requires separate design approval, a versioned migration, and regenerated
+evaluation evidence.
+
 ### Tests to add/update
 
 - v4, v5, and v6 direct `score_candidates` calls receive benchmark data and
@@ -130,9 +139,12 @@ features into the fix commits.
   `run_weekly_suggestions --no-notify` truthfully suppress champion outcome
   writes while retaining intentional shadow forward-scoring, and ensure the
   docstring/help matches the actual behavior.
-- [x] **F2.10 — Outcome rank-IC audit regression.**
+- [ ] **F2.10 — Outcome rank-IC audit regression.**
   Add explicit regression coverage that missing scores/excess never misalign;
   retain the already-correct paired appends in `compute_system_performance`.
+  If historical adjusted-price migration (B) is approved, document and test
+  the controlled migration separately; never silently mix raw and adjusted
+  outcome fields.
 
 ### Tests to add/update
 
@@ -230,6 +242,7 @@ legacy baselines and the champion/challenger harness.
 | 2026-12-23 | Baseline | Frontend production build | PASS |
 | 2026-12-23 | Baseline | EC2 SSH | Timed out on Tailscale and EIP; EC2 checks pending user run |
 | 2026-12-23 | Baseline | Production Mongo read | v6 champion; v5/v2/v1 shadows; v3 retired; v6 RS all-missing confirmed |
-| 2026-12-23 | 1 | Backend pytest | 289 passed (45 Phase 1 targeted) |
+| 2026-12-23 | 1 | Backend pytest | 283 passed locally; EC2 pending |
+| 2026-12-23 | 1 | Adjusted-price basis | New signal/benchmark calculations only; historical outcomes preserved (A) |
 | 2026-12-23 | 1 | Datetime hygiene | PASSED |
 | 2026-12-23 | 1 | Seed dry-run | PASS; no writes |
