@@ -562,19 +562,36 @@ def submit_feedback(
     # relabel a sell-side outcome (or vice versa). Pre-F2 outcomes have no
     # direction field and coerce to "buy", so the buy branch includes
     # {direction: {$exists: False}} -- the same back-compat guard used by
-    # get_latest_run() and compute_system_performance(). Does NOT close
-    # TD1/#43; cross-direction relabel policy stays deferred.
+    # get_latest_run() and compute_system_performance().
+    # The variant clause additionally excludes shadow outcomes so feedback on
+    # the champion card cannot relabel a later-written shadow outcome.
     if payload.direction == "buy":
-        direction_filter: dict = {
+        direction_clause: dict = {
             "$or": [
                 {"direction": "buy"},
                 {"direction": {"$exists": False}},
             ]
         }
     else:
-        direction_filter = {"direction": "sell"}
+        direction_clause = {"direction": "sell"}
+    # Shadow outcomes are written after the champion's for the same day, so
+    # an unfiltered "latest" can relabel a shadow outcome instead of the
+    # champion outcome the user actually saw. Legacy missing-variant docs are
+    # treated as champion, matching the rest of the codebase.
     latest_outcome = Collections.suggestion_outcomes().find_one(
-        {"isin": isin, "tracking_status": {"$ne": "expired"}, **direction_filter},
+        {
+            "$and": [
+                {"isin": isin},
+                {"tracking_status": {"$ne": "expired"}},
+                direction_clause,
+                {
+                    "$or": [
+                        {"variant": "champion"},
+                        {"variant": {"$exists": False}},
+                    ]
+                },
+            ]
+        },
         sort=[("suggested_at", -1)],
         projection={"_id": 1, "tracking_status": 1, "direction": 1},
     )

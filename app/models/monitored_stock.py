@@ -119,7 +119,7 @@ class MonitoredStock(BaseDoc):
     # The per-direction maps below are authoritative once present.
     feedback_direction: FeedbackDirection | None = None
 
-    # F1.9 (direction-independent feedback): one doc per ISIN is preserved,
+    # Review F3.1 (direction-independent feedback): one doc per ISIN is preserved,
     # but the current action and timestamps are tracked per side of book so a
     # sell action cannot erase buy rejection/acted state (or vice versa).
     # Legacy rows only have the shared fields above; readers fall back to them.
@@ -185,7 +185,7 @@ class MonitoredStockFeedbackPatch(BaseModel):
     # TD1/#43: the side of the book this feedback is for (from the feedback
     # request's `direction`, default "buy"). Always set by submit_feedback.
     feedback_direction: FeedbackDirection = "buy"
-    # F1.9: per-direction state. The whole maps are replaced on each write
+    # Review F3.1: per-direction state. The whole maps are replaced on each write
     # after merging the existing maps in submit_feedback, preserving the
     # other direction's action/timestamps.
     feedback_by_direction: dict[FeedbackDirection, FeedbackAction] = Field(
