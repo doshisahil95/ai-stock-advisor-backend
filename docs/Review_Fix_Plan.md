@@ -18,9 +18,9 @@ features into the fix commits.
 
 | Phase | Scope | Status |
 |---|---|---|
-| 1 | Scoring, price-data, and seed correctness | COMPLETE (validated on EC2 + production data 2026-12-23) |
-| 2 | Evaluator, promotion, liveness, and ops correctness | COMPLETE (validated locally 2026-12-23; EC2 run pending) |
-| 3 | Frontend contracts, state, and deployment correctness | COMPLETE (validated on EC2 2026-12-23) |
+| 1 | Scoring, price-data, and seed correctness | AWAITING EC2 VALIDATION — committed `cbb650f` |
+| 2 | Evaluator, promotion, liveness, and ops correctness | AWAITING EC2 VALIDATION — committed `97bda82` |
+| 3 | Frontend contracts, state, deployment, and feedback integrity | AWAITING EC2 VALIDATION — backend `6ff2beb`/`ab189db`/`bf9e662`, frontend `d445115`/`c3be12b`/`ea46c14` |
 | 4 | Continued development: #103, #104, #105 | PENDING (not started) |
 
 ## Phase 1 — Scoring, price-data, and seed correctness
@@ -136,9 +136,9 @@ evaluation evidence.
   cron dry-run.
 - [x] **F2.9 — Shadow/no-notify consistency.**
   Fix stale comments saying shadows create no outcomes. Make
-  `run_weekly_suggestions --no-notify` truthfully suppress champion outcome
-  writes while retaining intentional shadow forward-scoring, and ensure the
-  docstring/help matches the actual behavior.
+  `run_weekly_suggestions --no-notify` truthfully suppress all outcome writes
+  (champion and shadow) and the digest; scheduled cron retains shadow
+  forward-scoring. Docstrings/help match actual behavior.
 - [x] **F2.10 — Outcome rank-IC audit regression.**
   Add explicit regression coverage that missing scores/excess never misalign;
   retain the already-correct paired appends in `compute_system_performance`.
@@ -159,8 +159,8 @@ evaluation evidence.
 - Constant non-neutral news is inert; neutral news and all-missing behavior
   remain correct.
 - F4 evaluation exception adds an anomaly; all-skipped gates are not dead.
-- `--no-notify` produces no champion outcomes but intentional shadow outcomes
-  remain tagged and readable.
+- `--no-notify` writes no champion or shadow outcomes; scheduled cron still
+  creates tagged shadow outcomes for forward scoring.
 
 ### Acceptance
 
@@ -184,8 +184,9 @@ evaluation evidence.
   can switch away from an empty direction. Remove the ineffective 404-only
   empty-state path.
 - [x] **F3.3 — Per-direction run-in-progress state.**
-  Replace one shared `running` boolean with direction-keyed state so a buy run
-  cannot clear/refetch/announce a sell run and vice versa.
+  Replace one shared `running` boolean with server-authoritative per-direction
+  polling and requested-direction mutation state so a buy run cannot
+  clear/refetch/announce a sell run and vice versa.
 - [x] **F3.4 — Accuracy sample labeling.**
   Display `rank_ic_samples` alongside/instead of total samples where Rank IC
   is shown, so the displayed N matches the statistic.
@@ -198,19 +199,38 @@ evaluation evidence.
   integer paise or exact decimal arithmetic). `deploy.sh` must reject an empty
   Tailscale IP and use curl failure semantics so HTTP errors do not print a
   successful deploy.
-- [x] **F3.7 — Frontend docs.**
+- [x] **F3.7 — Frontend docs and lint migration.**
   Correct README claims about no-run handling, Engine Lab, AccuracyPanel,
-  navigation, and query fan-outs where they are stale.
+  navigation, and query fan-outs where they are stale. Migrate `next lint`
+  (removed in Next 16) to ESLint 9 flat config and add `eslint`/config dev
+  dependencies.
+- [x] **F3.8 — Direction-independent feedback persistence.**
+  Preserve one `monitored_stocks` doc per ISIN while storing feedback action
+  and timestamps per direction, so a sell action cannot erase buy exclusion
+  state (or vice versa). Ignore watchlist rows in feedback/badge readers.
+  Champion feedback must never relabel a later-written shadow outcome.
+- [x] **F3.9 — Legacy feedback migration.**
+  Add a dry-run-by-default, idempotent migration for existing shared feedback
+  fields. Legacy data is interpreted as buy only (the historical frontend
+  default); sell state is never invented. `--apply` requires separate approval.
+- [x] **F3.10 — Lint-discovered regressions.**
+  Remove effect-time state syncing in transactions/notes, hydration-safe theme
+  mounting, impure render-time `Date.now`, and unsafe React Hook Form `watch()`
+  usage. Use `useSyncExternalStore`, parent remount keys, and `useWatch`.
 
 ### Acceptance
 
 - `npx tsc --noEmit --incremental false` passes.
 - `npm run build` passes on EC2 via `~/deploy-ui.sh` where applicable.
+- `npm run lint`, `npx tsc --noEmit --incremental false`,
+  `npx tsc -p tsconfig.test.json --noEmit`, `npm test`, and `npm run build`
+  pass.
 - Manual/API-assisted checks confirm sell feedback is stored with
   `feedback_direction="sell"`, the sell card collapses, an empty sell direction
   retains navigation, and promotion is disabled until the gate passes.
 - Cost-basis difference matches backend decimal output on a multi-adjustment
   fixture.
+- Legacy feedback migration dry-run is reviewed before any `--apply`.
 
 ## Phase 4 — Continued development (after all fixes)
 
