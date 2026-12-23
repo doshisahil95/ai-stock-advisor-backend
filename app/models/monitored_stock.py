@@ -114,23 +114,33 @@ class MonitoredStock(BaseDoc):
     last_feedback_at: datetime | None = None
     last_feedback_note: str = ""
 
-    # TD1/#43: which side of the book the LAST feedback action was for. Lets
-    # get_excluded_isins suppress an ISIN only on the direction the user gave
-    # feedback on (a sell-side "rejected" no longer also suppresses the buy
-    # side for 90d, and vice versa). Optional + default None so the two live
-    # pre-#43 docs (and every legacy doc) coerce cleanly; None is treated as
-    # "applies to the requested direction" so exclusion behavior is BYTE-
-    # IDENTICAL to today until direction-tagged feedback is written. This is
-    # the schema-light alternative to the full "dual rows per ISIN" TD1 design
-    # (which would break the single-doc-per-ISIN invariant + the partial
-    # unique index + the watchlist upsert-on-{isin}). Watchlist writes never
-    # touch this field (a watchlist entry is not a buy/sell decision). NOTE:
-    # the sibling cosmetic leak in explainability._build_user_action (a stale
-    # user_action badge can show on both a buy and a sell card for the same
-    # ISIN) is KNOWINGLY left unfixed here — it is gated to feedback at/after
-    # run start and the current UI does not send feedback direction, so it
-    # cannot manifest in practice today.
+    # TD1/#43: which side of the book the LAST feedback action was for. Kept
+    # for compatibility with existing docs and as a fallback for legacy state.
+    # The per-direction maps below are authoritative once present.
     feedback_direction: FeedbackDirection | None = None
+
+    # F1.9 (direction-independent feedback): one doc per ISIN is preserved,
+    # but the current action and timestamps are tracked per side of book so a
+    # sell action cannot erase buy rejection/acted state (or vice versa).
+    # Legacy rows only have the shared fields above; readers fall back to them.
+    feedback_by_direction: dict[FeedbackDirection, FeedbackAction] = Field(
+        default_factory=dict
+    )
+    feedback_at_by_direction: dict[FeedbackDirection, datetime] = Field(
+        default_factory=dict
+    )
+    feedback_note_by_direction: dict[FeedbackDirection, str] = Field(
+        default_factory=dict
+    )
+    acted_at_by_direction: dict[FeedbackDirection, datetime] = Field(
+        default_factory=dict
+    )
+    passed_at_by_direction: dict[FeedbackDirection, datetime] = Field(
+        default_factory=dict
+    )
+    rejected_at_by_direction: dict[FeedbackDirection, datetime] = Field(
+        default_factory=dict
+    )
 
     # Audit
     created_at: datetime = Field(default_factory=utcnow)
@@ -173,10 +183,29 @@ class MonitoredStockFeedbackPatch(BaseModel):
     passed_at: datetime | None = None
     rejected_at: datetime | None = None
     # TD1/#43: the side of the book this feedback is for (from the feedback
-    # request's `direction`, default "buy"). Always set by submit_feedback so
-    # future exclusions are direction-scoped; kept as a plain str field here
-    # (not optional) because the writer always supplies it going forward.
+    # request's `direction`, default "buy"). Always set by submit_feedback.
     feedback_direction: FeedbackDirection = "buy"
+    # F1.9: per-direction state. The whole maps are replaced on each write
+    # after merging the existing maps in submit_feedback, preserving the
+    # other direction's action/timestamps.
+    feedback_by_direction: dict[FeedbackDirection, FeedbackAction] = Field(
+        default_factory=dict
+    )
+    feedback_at_by_direction: dict[FeedbackDirection, datetime] = Field(
+        default_factory=dict
+    )
+    feedback_note_by_direction: dict[FeedbackDirection, str] = Field(
+        default_factory=dict
+    )
+    acted_at_by_direction: dict[FeedbackDirection, datetime] = Field(
+        default_factory=dict
+    )
+    passed_at_by_direction: dict[FeedbackDirection, datetime] = Field(
+        default_factory=dict
+    )
+    rejected_at_by_direction: dict[FeedbackDirection, datetime] = Field(
+        default_factory=dict
+    )
 
 
 class MonitoredStockWatchlistPatch(BaseModel):

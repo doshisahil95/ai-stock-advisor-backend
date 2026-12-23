@@ -59,3 +59,31 @@ def test_action_status_mapping(fake_db, monkeypatch):
         fake_db["monitored_stocks"]._docs.clear()
         out = submit_feedback(SuggestionFeedback(action=action), isin=ISIN)
         assert out["status"] == expected
+
+
+def test_feedback_state_is_independent_per_direction(fake_db, monkeypatch):
+    monkeypatch.setattr(
+        monitored_stocks_audit_service, "log_change", lambda **k: ObjectId()
+    )
+    # Buy rejection first.
+    submit_feedback(
+        SuggestionFeedback(action="rejected", note="buy no", direction="buy"),
+        isin=ISIN,
+    )
+    # Sell action must not overwrite buy's rejected state.
+    submit_feedback(
+        SuggestionFeedback(action="acted", note="sell trim", direction="sell"),
+        isin=ISIN,
+    )
+    doc = fake_db["monitored_stocks"].find_one({"isin": ISIN})
+    assert doc["feedback_by_direction"] == {"buy": "rejected", "sell": "acted"}
+    assert doc["feedback_note_by_direction"] == {
+        "buy": "buy no",
+        "sell": "sell trim",
+    }
+    assert doc["rejected_at_by_direction"]["buy"] is not None
+    assert doc["acted_at_by_direction"]["sell"] is not None
+    # Shared compatibility fields reflect the latest write, but per-direction
+    # maps retain both decisions.
+    assert doc["feedback_direction"] == "sell"
+    assert doc["last_feedback_action"] == "acted"

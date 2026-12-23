@@ -440,12 +440,10 @@ def submit_feedback(
     """
     now = utcnow()
 
-    # 1. Capture previous status BEFORE we mutate.
-    existing = Collections.monitored_stocks().find_one(
-        {"isin": isin},
-        {"_id": 0, "status": 1},
-    )
-    previous_status: str | None = existing.get("status") if existing else None
+    # 1. Capture previous status BEFORE we mutate. Also load the existing
+    # per-direction feedback maps so this write preserves the other side.
+    existing = Collections.monitored_stocks().find_one({"isin": isin}) or {}
+    previous_status: str | None = existing.get("status")
 
     # 2. Resolve new status from the action (last-write-wins; passed/rejected
     #    overwrite even if the prior state was "tracking" because the user is
@@ -473,11 +471,55 @@ def submit_feedback(
     #    A1 (Chat 5): construct MonitoredStockFeedbackPatch so the model
     #    catches Literal drift (status, action) at write time. The
     #    patch's field set MUST stay in sync with what we $set here.
-    #    exclude_none=True keeps acted_at / passed_at / rejected_at
-    #    timestamps that belong to PRIOR feedback actions untouched on
-    #    existing docs (only the current action's *_at gets stamped).
+    #    exclude_none=True keeps the shared acted_at / passed_at / rejected_at
+    #    timestamps untouched; per-direction maps below are authoritative.
     #    $setOnInsert seeds the identity fields the MonitoredStock model
     #    requires so freshly-upserted docs satisfy the schema contract.
+    feedback_by_direction = dict(existing.get("feedback_by_direction") or {})
+    feedback_at_by_direction = dict(
+        existing.get("feedback_at_by_direction") or {}
+    )
+    feedback_note_by_direction = dict(
+        existing.get("feedback_note_by_direction") or {}
+    )
+    acted_at_by_direction = dict(existing.get("acted_at_by_direction") or {})
+    passed_at_by_direction = dict(existing.get("passed_at_by_direction") or {})
+    rejected_at_by_direction = dict(
+        existing.get("rejected_at_by_direction") or {}
+    )
+
+    # Migrate a legacy shared action into its direction the first time a
+    # per-direction write touches this doc. Pre-#43 docs have no direction and
+    # are treated as buy (the historical frontend default).
+    legacy_action = existing.get("last_feedback_action")
+    if legacy_action:
+        legacy_dir = existing.get("feedback_direction") or "buy"
+        feedback_by_direction.setdefault(legacy_dir, legacy_action)
+        if existing.get("last_feedback_at") is not None:
+            feedback_at_by_direction.setdefault(
+                legacy_dir, existing["last_feedback_at"]
+            )
+        feedback_note_by_direction.setdefault(
+            legacy_dir, existing.get("last_feedback_note") or ""
+        )
+        for source, target in (
+            ("acted_at", acted_at_by_direction),
+            ("passed_at", passed_at_by_direction),
+            ("rejected_at", rejected_at_by_direction),
+        ):
+            if existing.get(source) is not None:
+                target.setdefault(legacy_dir, existing[source])
+
+    feedback_by_direction[payload.direction] = payload.action
+    feedback_at_by_direction[payload.direction] = now
+    feedback_note_by_direction[payload.direction] = payload.note
+    if payload.action == "acted":
+        acted_at_by_direction[payload.direction] = now
+    elif payload.action == "passed":
+        passed_at_by_direction[payload.direction] = now
+    else:
+        rejected_at_by_direction[payload.direction] = now
+
     patch = MonitoredStockFeedbackPatch(
         isin=isin,
         status=new_status,
@@ -488,9 +530,13 @@ def submit_feedback(
         acted_at=now if payload.action == "acted" else None,
         passed_at=now if payload.action == "passed" else None,
         rejected_at=now if payload.action == "rejected" else None,
-        # TD1/#43: record which side of the book this feedback is for so
-        # get_excluded_isins can suppress the ISIN only on that direction.
         feedback_direction=payload.direction,
+        feedback_by_direction=feedback_by_direction,
+        feedback_at_by_direction=feedback_at_by_direction,
+        feedback_note_by_direction=feedback_note_by_direction,
+        acted_at_by_direction=acted_at_by_direction,
+        passed_at_by_direction=passed_at_by_direction,
+        rejected_at_by_direction=rejected_at_by_direction,
     )
     set_doc = patch.model_dump(exclude_none=True)
     result = Collections.monitored_stocks().update_one(

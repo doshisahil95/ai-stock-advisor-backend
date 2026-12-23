@@ -122,3 +122,36 @@ def test_default_direction_is_buy(fake_db):
 
     assert BUY_ISIN in default["rejected"]
     assert SELL_ISIN not in default["rejected"]
+
+
+def test_per_direction_rejected_state_is_independent(fake_db):
+    from datetime import datetime
+    fake_db["monitored_stocks"].seed(
+        {
+            "isin": "INE000A01001",
+            "status": "tracking",
+            "feedback_by_direction": {"buy": "rejected", "sell": "acted"},
+            "rejected_at_by_direction": {"buy": datetime(2026, 12, 1)},
+            "acted_at_by_direction": {"sell": datetime(2026, 12, 1)},
+        }
+    )
+    buy = get_excluded_isins(now=datetime(2026, 12, 2), direction="buy")
+    sell = get_excluded_isins(now=datetime(2026, 12, 2), direction="sell")
+    assert buy == {"rejected": {"INE000A01001"}, "acted": set()}
+    assert sell == {"rejected": set(), "acted": {"INE000A01001"}}
+
+
+def test_watchlist_never_excluded_even_with_stale_feedback_maps(fake_db):
+    from datetime import datetime
+    fake_db["monitored_stocks"].seed(
+        {
+            "isin": "INE000A01001",
+            "status": "watchlist",
+            "feedback_by_direction": {"buy": "rejected"},
+            "rejected_at_by_direction": {"buy": datetime(2026, 12, 1)},
+        }
+    )
+    assert get_excluded_isins(now=datetime(2026, 12, 2), direction="buy") == {
+        "rejected": set(),
+        "acted": set(),
+    }

@@ -202,9 +202,12 @@ def get_excluded_isins(
     acted_cutoff = now - timedelta(days=acted_window_days)
 
     # Single scan; route into per-bucket sets in Python. Universe of
-    # ever-feedback'd ISINs is tiny (single-user, low frequency).
+    # ever-feedback'd ISINs is tiny (single-user, low frequency). The Mongo
+    # query intentionally includes docs whose shared status is "passed" —
+    # per-direction maps may still hold an earlier rejected/acted state that
+    # must remain authoritative for its own direction.
     cursor = Collections.monitored_stocks().find(
-        {"status": {"$in": ["rejected", "tracking"]}},
+        {},
         {
             "_id": 0,
             "isin": 1,
@@ -212,6 +215,9 @@ def get_excluded_isins(
             "rejected_at": 1,
             "acted_at": 1,
             "feedback_direction": 1,
+            "feedback_by_direction": 1,
+            "acted_at_by_direction": 1,
+            "rejected_at_by_direction": 1,
         },
     )
 
@@ -221,9 +227,30 @@ def get_excluded_isins(
         isin = doc.get("isin")
         if not isin:
             continue
-        # TD1/#43: only apply this feedback to the requested direction. A
-        # missing/None feedback_direction (legacy/pre-#43 docs) matches ANY
-        # direction, preserving the prior direction-agnostic behavior.
+        # A watchlist row is not feedback state, even if it previously carried
+        # feedback before being (re)added to the watchlist.
+        if doc.get("status") == "watchlist":
+            continue
+
+        by_dir = doc.get("feedback_by_direction") or {}
+        if direction in by_dir:
+            action = by_dir.get(direction)
+            if action == "rejected":
+                ts = _to_aware_utc(
+                    (doc.get("rejected_at_by_direction") or {}).get(direction)
+                )
+                if ts and ts >= rejected_cutoff:
+                    rejected.add(isin)
+            elif action == "acted":
+                ts = _to_aware_utc(
+                    (doc.get("acted_at_by_direction") or {}).get(direction)
+                )
+                if ts and ts >= acted_cutoff:
+                    acted.add(isin)
+            continue
+
+        # Legacy fallback: pre-per-direction docs. A missing direction matches
+        # any side, preserving pre-#43 behavior.
         fb_dir = doc.get("feedback_direction")
         if fb_dir is not None and fb_dir != direction:
             continue

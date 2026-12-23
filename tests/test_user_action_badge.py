@@ -61,3 +61,19 @@ def test_stale_feedback_before_run_start_suppressed():
 def test_missing_action_returns_none():
     doc = {"last_feedback_at": AFTER, "feedback_direction": "buy"}
     assert _build_user_action(doc, RUN_START, direction="buy") is None
+
+
+def test_per_direction_maps_drive_badge_for_each_side():
+    doc = {
+        "feedback_by_direction": {"buy": "rejected", "sell": "acted"},
+        "feedback_at_by_direction": {"buy": AFTER, "sell": AFTER},
+        "feedback_note_by_direction": {"buy": "buy no", "sell": "sell trim"},
+        "last_feedback_action": "acted",
+        "last_feedback_at": AFTER,
+        "last_feedback_note": "latest",
+        "feedback_direction": "sell",
+    }
+    buy = _build_user_action(doc, RUN_START, direction="buy")
+    sell = _build_user_action(doc, RUN_START, direction="sell")
+    assert buy == {"action": "rejected", "at": AFTER.isoformat(), "note": "buy no"}
+    assert sell == {"action": "acted", "at": AFTER.isoformat(), "note": "sell trim"}
